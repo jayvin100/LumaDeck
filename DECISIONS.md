@@ -23,3 +23,9 @@ Use runtime Metal source compilation because the optional command-line Metal com
 ## 5. Keep experimental features isolated until they earn adoption
 
 Whole-frame comparisons, Core ML inference, Winograd convolutions and MetalFX have standalone implementations. The production candidate compares only inputs to the luma model and still composites every image. Its dependency radius and exactness checks are documented in [the neural lab](Experiments/Neural/README.md). Queueing costs and color integrity must be compared in a full pipeline. No adaptive decision can treat a thermal pressure category as a temperature or a device preference as proof of execution. See [experiments](EXPERIMENTS.md).
+
+## 6. Recover from packet bursts before changing clocks
+
+Build 5 could trim a newly arrived batch immediately before an output pull, then starve on the next producer gap. [Offline tests](BENCHMARKS.md#build-6--audio-recovery-and-presentation-checks) reproduced this cycle. Build 6 judges excess backlog after accounting for the current pull. A short pull begins a bounded refill interval, and subsequent bursts have one packet of extra headroom. The nominal start threshold is unchanged. Queue peaks and silence during initial recovery can increase. Listen for this trade-off during the next live test. Keep the slow clock correction experiment isolated.
+
+The owner also saw uneven video. Separate compressed arrival, decoded callback, wait-related replacement and drawable timing before changing presentation policy. The renderer still uses the same network and immediate submission. The three cheaper reconstructions had higher overall error against the independent synthetic original.

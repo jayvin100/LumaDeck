@@ -212,3 +212,45 @@ The fixed playback path had the lowest overall error here. Hybrid changed the HU
 - Packed weights SHA-256 `86e6b63359bed78dce9e2f666bc1d61e863087b983df5bda67f6b3ebc3017a90` after 3,000 steps. Held-out NumPy luma RMSE against the teacher was 0.007785, 0.012448, 0.021207 and 0.011141. Peak error was 0.296445. The separate Metal implementation check against NumPy had worst phase RMSE 0.001609, peak 0.006836 and exact flat-field agreement.
 - Directional filters SHA-256 `a433551637516758a81136be513201f636570dab4fc719e4f8ab7d35b149e73d`. The held-out CPU comparison pooled 589,824 samples. RMSE was 0.013546 against the teacher, compared with 0.030177 for bilinear. Peak error was 0.234863.
 - Hybrid matched its own full recalculation on 14 synthetic checks. It can preserve a partly cubic result when a pan stops on a repeated image.
+
+### Distance from the dense renderer
+
+Per-channel RGB RMSE in PQ codes, comparing final composition against the native dense renderer over 120 decoded frames per clip. No negative RGB components occurred for these candidates. The moving stress patterns produced much larger departures than the separate wind-farm scene. Renderer agreement and error against original RGB answer different questions.
+
+| Candidate | Mixed | Scrolling | Wind farm |
+| --- | ---: | ---: | ---: |
+| Directional | 26.440 | 44.464 | 7.652 |
+| Packed | 34.885 | 58.616 | 6.174 |
+| Hybrid | 20.617 | 63.583 | 5.922 |
+
+## Build 6 · audio recovery and presentation checks
+
+### Audio
+
+The C harness advances a virtual 48 kHz clock through 60 seconds of stereo PCM. It groups 1, 2 or 3 packets of 480 frames and delays batch number n by (97n) modulo (spread + 1) frames. Spreads are 0, 336 and 672 frames (0, 7 and 14 ms). Hardware pulls are 128, 256 and 512 frames. All 27 combinations use the same generator and production ring functions, without opening an output device. To compare the old source on this checkout run the following commands.
+
+```sh
+mkdir -p .build/audio
+git show 77628bc:Sources/CAudio/Audio.c >.build/audio/b5.c
+Experiments/Audio/check.sh --report-only .build/audio/b5.c
+Experiments/Audio/check.sh
+```
+
+| Metric across the same 27 simulated minutes | Build 5 | Build 6 |
+| --- | ---: | ---: |
+| Cases with injected silence after the first second | 10 | 0 |
+| Underrun episodes including startup | 5,721 | 23 |
+| Discarded PCM frames | 1,931,072 | 0 |
+| Padded PCM frames including startup | 1,948,832 | 25,184 |
+| Padded frames after the first second | 1,906,432 | 0 |
+| Worst sampled post-pull queue | 1,760 frames | 2,304 frames |
+
+The initial output time matched in all 27 cases. Seventeen cases still had one or two early underruns in build 6. For groups of two packets with a 7 ms spread and 512-frame pulls, the earlier ring reported 473 underruns and 556,064 discards. The revised ring reported zero of each. A first attempt at increasing prefill alone left recurring trims in some three-packet cases. Counting the current pull before evaluating excess backlog and enforcing a single replenishment interval after a shortage worked better. Peak post-pull occupancy increased from 36.7 to 48 ms in this matrix. This can trade latency for continuity. No conclusion about live sound quality, synchronization, route changes or long-session drift follows from virtual clocks.
+
+### Offline qualification
+
+Build 6 passed 77 XCTest cases, the virtual audio matrix, native model and small Core ML arithmetic checks, MetalFX, 34 GPU equality checks, 19 context cases and full-resolution HDR verification. The final cold windowed smoke test decoded all 120 pictures, presented 117, replaced one after drawable acquisition and skipped two. No failures or rejects. A previous wrapper run was interrupted by an edit to the running script. The complete new script passed from the start.
+
+[Display checks](Experiments/Presentation/README.md) verified complete callback accounting for playback with young-frame retention on paired bursts, timed submission on jitter, split timed submission on occasional bursts and the packed model with immediate paired input. All used a 3024×1964 drawable. These were untimed checks. None qualifies a frame rate, a scheduling change or a new rendering model.
+
+Three attempts to start the gated five-renderer motion comparison timed out at 120 samples. The Mac never sustained all 30 clean intervals. GPU utilization exceeded 10% repeatedly, and CPU or competing-work checks also failed in some intervals. No timed samples were collected. The gate remains unchanged. Run motion and mixed first, then the wind-farm scene and screen trials on an idle machine. The 2× objective remains open.
