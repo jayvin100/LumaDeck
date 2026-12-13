@@ -27,14 +27,15 @@ struct DisplaySetup {
 enum Schedule: String {
     case arrival, link, target, split, fresh, minimum
     case splitTarget = "split-target"
-    case duo, hint
+    case duo, hint, hint120
     case splitDuo = "split-duo"
     case splitDuoTarget = "split-duo-target"
 
     var timed: Bool { self == .target || self == .splitTarget || self == .splitDuoTarget }
     var early: Bool { self == .split || self == .splitTarget || self == .splitDuo || self == .splitDuoTarget }
     var doubleBuffered: Bool { self == .duo || self == .splitDuo || self == .splitDuoTarget }
-    var requestsLink: Bool { self == .link || self == .hint }
+    var requestsLink: Bool { self == .link || self == .hint || self == .hint120 }
+    var minimumHz: Float { self == .hint120 ? 120 : 60 }
 }
 
 /// Delay compressed input *before* stamping its host arrival. Remain on
@@ -128,6 +129,9 @@ struct Trial {
               Schedule.splitDuoTarget.early, Schedule.splitDuoTarget.timed, Schedule.splitDuoTarget.doubleBuffered,
               Schedule.splitDuo.early, Schedule.splitDuo.doubleBuffered,
               !Schedule.duo.early, Schedule.duo.doubleBuffered, Schedule.hint.requestsLink,
+              Schedule.hint.minimumHz == 60, Schedule.hint120.minimumHz == 120,
+              Schedule.hint120.requestsLink, !Schedule.hint120.timed, !Schedule.hint120.early,
+              Trial(["present", "verify", "Playback", "hint120", "fixture"])?.schedule == .hint120,
               !Schedule.arrival.requestsLink, Trial(minimum)?.minimumMS == 13.5, Trial(minimum)?.targetDelayMS == nil,
               Trial(base)?.profile == .steady, Trial(base)?.targetDelayMS == nil,
               let trial = Trial(split), trial.schedule.early, trial.schedule.timed,

@@ -72,7 +72,13 @@ uint32_t ld_audio_pull(LDAudio *s, int16_t *output, uint32_t frames)
     // repeatedly trigger a trim just before the next producer gap. After a
     // starvation allow one more packet of variation until the route resets.
     const uint32_t window = frames > packet ? frames : packet;
-    const uint64_t high = 4ull * window + frames + (s->recovering ? packet : 0);
+    const uint64_t normal = 4ull * window + frames + (s->recovering ? packet : 0);
+    // Large output slices can put the normal trim point beyond the ring.
+    // Reserve space for a packet pair where possible, without trimming
+    // below the current pull plus its startup reserve.
+    const uint32_t limit = capacity - 2 * packet;
+    const uint32_t ceiling = prefill > limit ? prefill : limit;
+    const uint32_t high = normal > ceiling ? ceiling : (uint32_t)normal;
     uint32_t skip = 0;
     if (rejected != s->lastOverrun) {
         skip = available;

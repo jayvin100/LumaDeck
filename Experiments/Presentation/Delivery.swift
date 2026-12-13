@@ -79,16 +79,36 @@ final class Delivery: @unchecked Sendable {
         }
     }
 
+    // Classify only displayed pictures with a trusted GPU endpoint. No
+    // assumption about panel refresh or the cause of time spent after GPU.
+    struct Deadlines: Encodable {
+        var onTime = 0, gpuFinishedLate = 0, displayedLateAfterGPU = 0, unknown = 0
+        mutating func add(arrival: Double, gpuEnd: Double, shown: Double) {
+            let deadline = arrival + 0.025
+            if shown <= deadline { onTime += 1 }
+            else if gpuEnd <= arrival || gpuEnd > shown || !gpuEnd.isFinite { unknown += 1 }
+            else if gpuEnd > deadline { gpuFinishedLate += 1 }
+            else { displayedLateAfterGPU += 1 }
+        }
+    }
+
     struct Report: Encodable {
         let due, presented, replaced, skipped, withinOnePeriod, within25ms, withinTwoPeriods, gapsOver25ms: Int
         let rejected, targeted, lateTargets, scheduledOnePeriod, scheduled25ms, scheduledTwoPeriods: Int
         let inputFPS, firstArrival, lastArrival, maxSourceLatenessMS, maxProfileErrorMS: Double
         let displayGrid120Hz, postGPUGrid120Hz: Grid120Hz
+        let displayDeadlines: Deadlines
         let drawableWaitMS, replacedDrawableWaitMS, gpuEndToDisplayMS: Timing.Summary
         let gpuMS, discardedGPUMS, latencyMS, intervalMS, inputIntervalMS: Timing.Summary
     }
 
     static func verifyAccounting() {
+        var misses = Deadlines()
+        for (end, shown) in [(1.021, 1.025), (1.025, 1.032), (1.027, 1.032), (0.0, 1.032)] {
+            misses.add(arrival: 1, gpuEnd: end, shown: shown)
+        }
+        guard misses.onTime == 1, misses.displayedLateAfterGPU == 1,
+              misses.gpuFinishedLate == 1, misses.unknown == 1 else { stop("Deadline classification failed") }
         let test = Delivery(warmup: 1, count: 5)
         let times = [0.80, 1.0, 1.017, 1.033, 1.08, 1.084]
         for (index, t) in times.enumerated() {
@@ -156,7 +176,8 @@ final class Delivery: @unchecked Sendable {
             var discarded = Timing(), inputIntervals = Timing()
             var waits = Timing(), replacementWaits = Timing(), postGPU = Timing()
             var displayGrid = Grid120Hz(), postGPUGrid = Grid120Hz()
-            var previous = 0.0, fast = 0, middle = 0, two = 0, gaps = 0
+            var previous = 0.0, fast = 0, two = 0, gaps = 0
+            var deadlines = Deadlines()
             let start = frames.first!.arrival
             var scheduledFast = 0, scheduledMiddle = 0, scheduledTwo = 0, lateness = 0.0
             var lastInput = start, profileError = 0.0
@@ -188,7 +209,7 @@ final class Delivery: @unchecked Sendable {
                 if f.shown <= nominal + 2 * profile.period { scheduledTwo += 1 }
                 let delay = f.shown - f.arrival
                 if delay <= profile.period { fast += 1 }
-                if delay <= 0.025 { middle += 1 }
+                deadlines.add(arrival: f.arrival, gpuEnd: f.gpuEnd, shown: f.shown)
                 if delay <= 2 * profile.period { two += 1 }
                 latency.add(delay * 1000)
                 guard f.shown > previous else { stop("Nonmonotonic presentation time in source order") }
@@ -201,7 +222,7 @@ final class Delivery: @unchecked Sendable {
             }
             guard latency.count > 1 else { stop("No sustained presentation") }
             return Report(due: frames.count, presented: latency.count, replaced: frames.filter(\.replaced).count,
-                          skipped: frames.filter(\.skipped).count, withinOnePeriod: fast, within25ms: middle,
+                          skipped: frames.filter(\.skipped).count, withinOnePeriod: fast, within25ms: deadlines.onTime,
                           withinTwoPeriods: two, gapsOver25ms: gaps,
                           rejected: frames.filter(\.rejected).count, targeted: frames.filter(\.targeted).count,
                           lateTargets: frames.filter(\.lateTarget).count, scheduledOnePeriod: scheduledFast,
@@ -210,6 +231,7 @@ final class Delivery: @unchecked Sendable {
                           firstArrival: start, lastArrival: frames.last!.arrival, maxSourceLatenessMS: 1000 * lateness,
                           maxProfileErrorMS: 1000 * profileError,
                           displayGrid120Hz: displayGrid, postGPUGrid120Hz: postGPUGrid,
+                          displayDeadlines: deadlines,
                           drawableWaitMS: waits.summary, replacedDrawableWaitMS: replacementWaits.summary,
                           gpuEndToDisplayMS: postGPU.summary,
                           gpuMS: gpu.summary, discardedGPUMS: discarded.summary, latencyMS: latency.summary,

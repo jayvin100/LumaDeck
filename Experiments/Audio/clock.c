@@ -5,9 +5,9 @@
 #include <stdio.h>
 
 enum { rate = 48000, packet = rate / 100, seconds = 600 };
-typedef enum { unchanged, fixed, learned } Policy;
+typedef enum { unchanged, fixed, learned, sustained, policies } Policy;
 typedef struct {
-    int direction;
+    int direction, previous;
     unsigned elapsed, sum, count, target;
 } Controller;
 
@@ -20,7 +20,7 @@ static void measure(Controller *c, Policy policy, unsigned slice, unsigned depth
     c->elapsed += slice;
     c->sum += depth;
     c->count++;
-    unsigned horizon = policy == fixed ? rate : 4 * rate;
+    unsigned horizon = policy == fixed ? rate : policy == sustained ? 8 * rate : 4 * rate;
     if (c->count * slice < horizon) return;
     if (policy == fixed) {
         c->direction = c->sum < 456 * c->count ? -1 : c->sum > 800 * c->count;
@@ -28,6 +28,15 @@ static void measure(Controller *c, Policy policy, unsigned slice, unsigned depth
         unsigned mean = c->sum / c->count;
         if (!c->target) c->target = mean;
         c->direction = mean + 64 < c->target ? -1 : mean > c->target + 64;
+    } else if (policy == sustained) {
+        // Require two consecutive eight-second windows on the same side
+        // of the original depth by more than 4 ms. A single noisy window
+        // cannot start correction. Stop as soon as the signal disappears.
+        unsigned mean = c->sum / c->count;
+        if (!c->target) c->target = mean;
+        int sign = mean + 192 < c->target ? -1 : mean > c->target + 192;
+        c->direction = sign == c->previous ? sign : 0;
+        c->previous = sign;
     }
     c->sum = c->count = 0;
 }
@@ -118,12 +127,12 @@ static Result run(Policy policy, int ppm, unsigned slice, unsigned batch,
 static void compare(int magnitude, unsigned stallMS, unsigned maxDelay,
                     unsigned firstSeed, unsigned seeds)
 {
-    const char *names[] = { "ring", "fixed", "learned" };
+    const char *names[] = { "ring", "fixed", "learned", "sustained" };
     printf("policy producer_ppm stall_ms cases gaps dropped padding peak corrections net worse\n");
     for (unsigned stall = 0; stall <= stallMS; stall += stallMS)
     for (int ppm = -magnitude; ppm <= magnitude; ppm += magnitude) {
-        Result total[3] = {0};
-        int worse[3] = {0}, n = 0;
+        Result total[policies] = {0};
+        int worse[policies] = {0}, n = 0;
         for (unsigned slice = 128; slice <= 512; slice *= 2)
         for (unsigned batch = 1; batch <= 3; batch++)
         for (unsigned jitter = 0; jitter <= maxDelay; jitter += 336)
@@ -131,7 +140,7 @@ static void compare(int magnitude, unsigned stallMS, unsigned maxDelay,
             unsigned seed = firstSeed + i;
             n++;
             Result base = run(unchanged, ppm, slice, batch, jitter, stall, seed);
-            for (Policy p = unchanged; p <= learned; ++p) {
+            for (Policy p = unchanged; p < policies; ++p) {
                 Result r = p == unchanged ? base : run(p, ppm, slice, batch, jitter, stall, seed);
                 if (r.gaps > base.gaps || r.dropped > base.dropped || r.padding > base.padding)
                     worse[p]++;
@@ -150,7 +159,8 @@ static void compare(int magnitude, unsigned stallMS, unsigned maxDelay,
         } else if (maxDelay <= 336) {
             assert(total[learned].corrections == 0);
         }
-        for (Policy p = unchanged; p <= learned; ++p)
+        if (!ppm) assert(total[sustained].corrections == 0);
+        for (Policy p = unchanged; p < policies; ++p)
             printf("%s %+d %u %d %llu %llu %llu %u %llu %+d %d\n", names[p], ppm, stall,
                 n, total[p].gaps, total[p].dropped, total[p].padding, total[p].peak,
                 total[p].corrections, total[p].net, worse[p]);

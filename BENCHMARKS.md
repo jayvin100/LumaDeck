@@ -577,3 +577,30 @@ The packaged and installed cold offline replays each received and decoded 120 Ma
 ### Strip storage experiment
 
 [Strip rendering](Experiments/Strips/README.md) matched every reconstructed luma bit on the mixed, motion and reference clips, 360 images in total. With fixed 64-row output regions and a five-row halo on either side, nominal storage for the three feature maps falls from 189.84 MiB to 13.01 MiB. The first five layers process 1,258 rows per picture, up 16.5%, and the command encodes 102 dispatches. Two further preflights timed out under load. Neither launched a timed strip run. No measured speed, heat or energy benefit is established. Keep the experiment outside the application.
+
+## Build 11 follow-up
+
+### Fullscreen refresh request
+
+After a third strip preflight timed out without starting a run, the separate [fullscreen comparison](Experiments/Presentation/README.md#fullscreen-refresh-request) passed preflight at ≥94% CPU idle, ≤6% GPU utilization, nominal thermal state, AC and Low Power Mode off. The native fullscreen lab used playback activity, no badge, three drawables and the unchanged playback renderer. The only experimental change added a CADisplayLink requesting 120 Hz for all three rate fields. Neither arm waited on that link. The nominal display mode reported 120 Hz throughout. The callback period p50 was in the 8.375 ms bin on each request visit.
+
+Each visit used 120 warmup pictures and 2,160 measured inputs at 60,000/1,001 Hz on a 3024×1898 surface. The clips were the existing 120-picture HDR reference and full-motion stress stream. Each row below combines the two visits in the indicated order. The p95 pairs are per visit in ms. Maximum arrival error against the requested clock ranged from 0.912 to 2.009 ms.
+
+| Clip | Rate request | Visits | Within 25 ms / 4,320 | Misses | Arrival to display p95 | GPU end to display p95 |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| HDR reference | Default | 1, 8 | 4,278 | 42 | 23.125, 22.875 | 9.750, 10.000 |
+| HDR reference | 120 Hz | 2, 7 | 4,176 | 144 | 22.750, 25.000 | 10.000, 11.750 |
+| Motion | Default | 4, 5 | 4,271 | 49 | 24.625, 24.375 | 10.750, 10.375 |
+| Motion | 120 Hz | 3, 6 | 4,166 | 154 | 25.000, 25.000 | 10.875, 10.750 |
+
+All 17,280 inputs were displayed. No interval exceeded 26 ms. All 389 deadline misses had a GPU finish timestamp within budget. A late GPU finish relative to a refresh cutoff can still contribute. The deadline test cannot identify that cutoff, panel scanout or the cause of the remaining delay.
+
+Default playback reached 8,549/8,640 (98.95%), five pictures short of the 99% goal. The request reached 8,342/8,640 (96.55%). Pooled interval RMS was 3.015 ms and 3.255 ms respectively. Of 8,636 intervals in each arm, 4,115 and 4,624 were off the ideal 120 Hz grid. The request did not establish fixed refresh. Keep default playback. A separate comparison of rolling composition deadlines would need matched input and display timing. Do not infer an improvement over the earlier 88.5% result from a new run with different clips, order and conditions.
+
+### Large audio pulls and clock correction
+
+Build 11's five-slice trim threshold at a 2,048-frame pull was 10,240 frames in an 8,192-frame ring. The new regression filled 7,680 frames, pulled 2,048 or 4,096 and submitted another burst. Both original cases rejected the burst and flushed on the next callback. The source fix caps the threshold with room for two packets where prefill permits. Both cases now deliver the latest complete window, retain 480 frames and consume the next pull without rejection or silence. A 7,200-frame pull also checks that trimming never goes below prefill. The 512-frame threshold is unchanged. This does not identify the cause of any live speaker issue. The change is absent from the installed Build 11.
+
+The [longer clock check](Experiments/Audio/clock.c) requires two consecutive eight-second means more than 192 frames from the starting mean in the same direction. It made zero unnecessary adjustments across all 126 matched-clock simulations. At ±100 ppm without forced stalls it recorded 30 underruns against 203 with the ring alone and 27 with the shorter learned policy. At ±200 ppm without stalls the counts were 942, 1,913 and 127 respectively. One longer-window case regressed against the unchanged control. Keep both corrections experimental.
+
+The focused follow-up passed 16 audio XCTest cases, 27 virtual audio histories, the extended clock comparison, presentation schedule and deadline checks and three synthetic playback-summary checks. No device route, console session or new release package was tested in this pass.

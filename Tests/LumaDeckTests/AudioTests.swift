@@ -260,6 +260,42 @@ final class AudioTests: XCTestCase {
         XCTAssertEqual(ld_audio_dropped(ring), 0)
     }
 
+    func testLargePullTrimsBeforeNextPacketBurst() throws {
+        // A large output slice can make the usual five-slice threshold
+        // unreachable. Leave a packet in reserve and play the newest window.
+        for slice: UInt32 in [2048, 4096] {
+            let ring = try XCTUnwrap(ld_audio_create(48000, 1))
+            defer { ld_audio_destroy(ring) }
+            let input = (0..<7680).map { Int16($0) }
+            var output = [Int16](repeating: -1, count: Int(slice))
+            XCTAssertEqual(ld_audio_push(ring, input, 7680), 7680)
+            XCTAssertEqual(ld_audio_pull(ring, &output, slice), slice)
+            let start = 7680 - 480 - Int(slice)
+            XCTAssertTrue(output.elementsEqual(input[start..<7200]))
+            XCTAssertEqual(ld_audio_trimmed(ring), UInt64(start))
+            XCTAssertEqual(ld_audio_queued(ring), 480)
+            // One callback's worth of packets plus a short burst.
+            let burst: UInt32 = slice == 2048 ? 2880 : 5280
+            XCTAssertEqual(ld_audio_push(ring, input, burst), burst)
+            XCTAssertEqual(ld_audio_pull(ring, &output, slice), slice)
+            XCTAssertEqual(ld_audio_rejected(ring), 0)
+            XCTAssertEqual(ld_audio_padding(ring), 0)
+        }
+    }
+
+    func testLargePullNeverTrimsBelowPrefill() throws {
+        let ring = try XCTUnwrap(ld_audio_create(48000, 1))
+        defer { ld_audio_destroy(ring) }
+        let input = [Int16](repeating: 7, count: 7680)
+        var output = [Int16](repeating: -1, count: 7200)
+        XCTAssertEqual(ld_audio_push(ring, input, 7440), 7440)
+        XCTAssertEqual(ld_audio_pull(ring, &output, 7200), 0)
+        XCTAssertEqual(ld_audio_trimmed(ring), 0)
+        XCTAssertEqual(ld_audio_push(ring, input, 240), 240)
+        XCTAssertEqual(ld_audio_pull(ring, &output, 7200), 7200)
+        XCTAssertEqual(ld_audio_queued(ring), 480)
+    }
+
     func testOverrunFlushAndCatchUp() throws {
         let ring = try XCTUnwrap(ld_audio_create(48000, 1))
         defer { ld_audio_destroy(ring) }

@@ -55,3 +55,9 @@ Use one receive-buffer request local to the UDP socket. Leave the advertised pro
 Bind input callbacks to one session on a dedicated serial queue. Retire the attachment and submit neutral before stopping the session. Promote only the pinned transport receive and feedback pthreads. Keep the Opus and video path ordered. The new per-section counters measure how much of each audio gap video processing could explain. A long callback can include time the system suspended the thread.
 
 Maintain one in-flight GPU slot. Transfer an already acquired drawable once to the latest compatible picture before neural encoding. Split reconstruction remains a lab option and drains any work already submitted. A changed color space or HDR metadata requires a new drawable. Record superseded, cancelled and delivered pictures separately. Keep the 1 ms audio transition continuous across short callback tails. Leave clock correction and alternate final color filters in the lab pending stronger evidence.
+
+## After Build 11 · refresh and audio
+
+Keep presentation on arrival without a display link. An explicit 120 Hz request [increased missed deadlines](BENCHMARKS.md#fullscreen-refresh-request) on both clips. The reported display mode does not guarantee fixed refresh. Keep the new request in the standalone lab.
+
+Bound the audio backlog threshold by the ring size while protecting prefill. This keeps a large output pull from disabling catch-up before a rejected burst. Preserve the existing overrun flush for an actual discontinuity. Requiring longer evidence for clock correction eliminated false adjustments in the simulated matched-clock runs but allowed more starvation with large drift. Keep correction out of playback.

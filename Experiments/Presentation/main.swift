@@ -247,7 +247,8 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             feed = source
             if trial.schedule.requestsLink {
                 let display = view.displayLink(target: self, selector: #selector(onDisplay(_:)))
-                display.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                display.preferredFrameRateRange = CAFrameRateRange(minimum: trial.schedule.minimumHz,
+                                                                  maximum: 120, preferred: 120)
                 display.add(to: .main, forMode: .common)
                 link = display
             }
@@ -311,6 +312,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         let badgeLayout, fullscreen, latencyCritical: Bool
         let drawableWidth, drawableHeight: Int
         let callbacks, drawableCount: Int
+        let nominalRefreshHz: Double?
         let linkPeriodMS: Timing.Summary
         let samples: [Load]
     }
@@ -335,11 +337,16 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             for tick in activeTicks { linkPeriod.add(tick.period * 1000) }
             guard !trial.schedule.requestsLink || linkPeriod.count > 0 else { stop("Display link inactive") }
             guard !trial.schedule.doubleBuffered || layer.maximumDrawableCount == 2 else { stop("Drawable limit changed") }
+            // Do not change the system display mode. A nominal rate, sometimes
+            // zero, does not establish the spacing of actual presentations.
+            let display = window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+            let rate = display.flatMap { CGDisplayCopyDisplayMode($0.uint32Value)?.refreshRate }
             let result = Result(mode: args[2], schedule: args[3], profile: trial.profile.rawValue,
                                 targetDelayMS: trial.targetDelayMS, minimumMS: trial.minimumMS, counts: report,
                                 badgeLayout: badgeLayout, fullscreen: setup.fullscreen, latencyCritical: setup.latencyCritical,
                                 drawableWidth: Int(extent.width), drawableHeight: Int(extent.height),
                                 callbacks: activeTicks.count, drawableCount: layer.maximumDrawableCount,
+                                nominalRefreshHz: rate,
                                 linkPeriodMS: linkPeriod.summary,
                                 samples: samples.filter { span.contains($0.seconds) })
             let encoder = JSONEncoder()

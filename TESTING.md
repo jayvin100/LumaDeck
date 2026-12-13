@@ -55,6 +55,8 @@ Starting with build 9, the app opens a new section when a normal connection beco
 
 Each session pauses during a restricted screen, disconnect or retry. A fresh connection resumes collection. Clean quit waits for queued writes. A crash, forced quit or storage failure can lose unsaved data. Check the menu for write failures and inspect `settled` before interpreting every section. In particular a partial final section can still have outstanding callbacks. Replay and validation never activate automatic logging.
 
+For a Build 11 launch, run `python3 -B Experiments/Playback/summary.py "$folder"` locally with the path to one launch directory. It checks the numeric sequence, includes unsettled sections and short tails, pools frame counts and interval moments and weights bitrate by counter time. It rejects other builds, replay reports and gaps in the file sequence. Compare `postGPUSamples` with `presented` before interpreting latency. Check the individual sections for drift, startup events and reconnects. A complete file sequence cannot detect a missing final write. Run `python3 -B Experiments/Playback/test_summary.py` for synthetic checks.
+
 Use `LUMADECK_LONG_RECORDING_TEST=1 swift test -j 4 --filter PlaybackRecorderTests` to simulate six hours at 60 fps, including an independent manual window and a final partial section. It feeds synthetic events to the recorder with a virtual clock and temporary storage. This is a functional check. It does not exercise live media or sustained operating conditions.
 
 ### One-minute check

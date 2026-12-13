@@ -28,6 +28,20 @@ The default `LUMADECK_LAB_SURFACE=borderless` uses a passive accessory window an
 
 Use `LUMADECK_LAB_ACTIVITY=playback` or `critical` to vary process activity separately. With a free display, verify the foreground transition first. Then `surfaces.sh [profile] [fixture|motion]` holds one idle gate over two visits to each of four combinations, reversing their order halfway through. All eight visits use immediate playback and no badge. Compare both windows at each activity level and both activity levels within each window. After a successful run, use `python3 Experiments/Presentation/surfaces.py <log-path>` to validate the order and paired sample counts and report arrival-to-display, GPU-to-display, wait and cadence summaries. Repeat blocks to assess spread. Start with delivery, arrival-to-display tails, matched GPU-end-to-display samples, drawable waits and interval distributions. A window effect can include activation, geometry and system composition. Inspect the live path separately before inferring its delay.
 
+### Fullscreen refresh request
+
+With a free display and the [reference clip](../Reference/README.md) prepared, compare immediate playback with and without a CADisplayLink requesting 120 Hz as its minimum, preferred and maximum rate. Both arms submit on arrival. The link never drives presentation. The optional fifth argument to `schedule.sh` replaces the mixed clip with the reference in both halves of the trial.
+
+```sh
+LUMADECK_LAB_SURFACE=fullscreen LUMADECK_LAB_ACTIVITY=playback LUMADECK_LAB_BADGE=0 \
+  LUMADECK_BENCHMARK=1 Experiments/Presentation/schedule.sh steady5994 hint120 12 Playback reference >.build/cadence.log 2>&1
+python3 -B Experiments/Presentation/cadence.py .build/cadence.log
+```
+
+Check the nominal mode and callback intervals against the actual display interval counts. Neither a rate request nor a nominal 120 Hz mode guarantees 8.33 ms refresh intervals. A reported mode of zero or a missing value provides no rate information. The command never changes system display settings.
+
+`displayDeadlines` partitions displayed frames. A late picture can have finished GPU work after its 25 ms deadline, or have finished on time and reached the display late. A missing or inconsistent GPU endpoint on a late picture counts as unknown. Skips, rejections and replacements always miss the deadline and stay in the denominator. A GPU finish just before the deadline may still leave insufficient presentation time. These counts alone do not identify the cause of a delay.
+
 ## Schedules and inputs
 
 - Set `LUMADECK_LAB_BADGE=1` to put the video inside a layer-backed container with a separate changing label above the surface. This approximates a live measurement overlay. In fullscreen this uses the actual playback badge. The ordinary borderless lab uses a bare surface. Compare each layout separately.
