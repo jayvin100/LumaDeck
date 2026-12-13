@@ -4,6 +4,8 @@ import Metal
 // Offline only. The single in-flight frame keeps intermediate storage bounded.
 let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let count = Int(CommandLine.arguments[2])!
+let interval = Int(CommandLine.arguments[3])!
+precondition(interval == 1 || interval == 6)
 let gpu = MTLCreateSystemDefaultDevice()!
 let queue = gpu.makeCommandQueue()!
 let options = MTLCompileOptions()
@@ -48,7 +50,7 @@ for index in 0..<count {
         command.commit()
         command.waitUntilCompleted()
         if let error = command.error { throw error }
-        if index % 6 == 0 {
+        if index % interval == 0 {
             try bytes(rgb).write(to: folder.appendingPathComponent(String(format: "%03d.rgb", index)))
         }
         try FileHandle.standardOutput.write(contentsOf: bytes(yuv))

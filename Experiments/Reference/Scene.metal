@@ -200,12 +200,10 @@ kernel void renderScene(constant uint &frame [[buffer(0)]],
     col = clamp(overlay(col,p),0.0f,1000.0f);
     uint i = xy.y * 3024 + xy.x;
     image[i] = float4(col,1);
-    if (frame % 6 == 0) {
-        ushort3 codes = ushort3(round(pq(col) * 1023.0f));
-        rgb[3*i] = codes.r;
-        rgb[3*i+1] = codes.g;
-        rgb[3*i+2] = codes.b;
-    }
+    ushort3 codes = ushort3(round(pq(col) * 1023.0f));
+    rgb[3*i] = codes.r;
+    rgb[3*i+1] = codes.g;
+    rgb[3*i+2] = codes.b;
 }
 
 // The ratio is 63/40 on both axes. Intersect pixel boxes on a common integer

@@ -1,6 +1,7 @@
 """Feed the rendered low-resolution input to x265 and verify the pair before publication."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -11,7 +12,8 @@ sys.path.insert(0, str(Path("Scripts").resolve()))
 from fixture import COUNT, HEIGHT, WIDTH, pq, verify
 
 ROOT = Path(".build")
-FRAMES = range(0, COUNT, 6)
+INTERVAL = 1 if os.environ.get("LUMADECK_FULL_REFERENCE") == "1" else 6
+FRAMES = range(0, COUNT, INTERVAL)
 SIZE = 3024 * 1701 * 3 * 2
 
 
@@ -28,7 +30,7 @@ def encode(work):
             "-framerate", "60", "-i", "pipe:0", "-c:v", "libx265", "-profile:v", "main10",
             "-preset", "ultrafast", "-b:v", "40M", "-x265-params", params, "-f", "hevc", str(clip)]
     with subprocess.Popen(args, stdin=subprocess.PIPE) as encoder:
-        subprocess.run([ROOT / "reference-work/scene", work, str(COUNT)],
+        subprocess.run([ROOT / "reference-work/scene", work, str(COUNT), str(INTERVAL)],
                        stdout=encoder.stdin, check=True)
         encoder.stdin.close()
         if encoder.wait():
@@ -55,7 +57,7 @@ def encode(work):
     destination.mkdir(exist_ok=True)
     # A mixed generation after a crash must never look like a valid pair.
     manifest = work / "pair.json"
-    manifest.write_text(json.dumps({"clip": clip_digest, "rgb": digest.hexdigest()}) + "\n")
+    manifest.write_text(json.dumps({"clip": clip_digest, "rgb": digest.hexdigest(), "interval": INTERVAL}) + "\n")
     for frame in files:
         frame.replace(destination / frame.name)
     print(f"Verified {COUNT} frames, {clip.stat().st_size * 8 * 60 / COUNT / 1e6:.3f} Mbps, "

@@ -426,3 +426,19 @@ The first two alternatives reduce aggregate padding and discards, yet each incre
 ### Accounting
 
 The full-rate accelerated suite passed 88 tests. The windowless presentation self-test separates a 17 ms wait for a superseded picture from three completed 2 ms waits. The production audio path passed all 27 original virtual-minute checks. No GPU performance trial or live playback took place for this change.
+
+### Paired HDR rendering
+
+[Reproduction steps](Experiments/Parity/README.md). The installed fallback's arm64 libplacebo library and the local 7.387.0 library have matching Mach-O build UUIDs. The integration checkout's FSRCNNX-16 shader matches the pinned model digest. The new standalone reference exercised the actual libplacebo high-quality preset with this hook. Pass reports confirmed debanding, neural reconstruction, EWA Lanczos Sharp enlargement and Hermite reduction. The default also reported peak detection and a spline tone map. A second control disabled peak detection.
+
+The 120-frame wind-farm scene produced 41.575 Mbps. HEVC SHA-256 was `02038a5067788ae77e3ffc403468872d3d74c036f97c32961f00a8fbb4a5a061`, unchanged from the earlier fixture. Full ordered RGB SHA-256 was `a8bbecb6a619c1a33a35c0bd4eb6edd6b7f1e258d9b63332a003057937448730`. Each arm used the same decoded pixels. Lower root mean square error is better. Units are 10-bit PQ code steps. Temporal errors compare changes at fixed screen coordinates over 118 within-shot pairs.
+
+| Renderer | RGB | Edges | HUD | Highlights | Temporal | HUD temporal |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| LumaDeck playback | 22.302 | 59.576 | 69.895 | 16.091 | 22.527 | 1.479 |
+| HQ + Advanced shader | 28.192 | 75.303 | 94.215 | 19.854 | 26.025 | 2.439 |
+| HQ + Advanced, peak detection off | 28.497 | 76.686 | 95.424 | 15.845 | 26.073 | 2.480 |
+
+Native RGB RMSE was 20.9% lower than the default reference on these 617,258,880 pixels. The fixed-peak variant had 1.5% lower highlight RMSE than native. The separate production pipeline lab reproduced the native aggregate. Independent pooling of all per-frame scores matched both comparisons. The old 20-sample protocol also reproduced the earlier native RMSE of 22.335.
+
+One preflight expired due to competing activity. Only untimed pixel checks ran. These results cover synthetic image reconstruction, with one clip and two shots. They cannot establish superiority in games, latency, speedup, perceived sharpness, smooth delivery or thermal performance. No app or console session was opened.

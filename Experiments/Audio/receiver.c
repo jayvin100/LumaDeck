@@ -57,6 +57,25 @@ static void exercise(uint16_t first, unsigned missing, unsigned copies)
     chiaki_audio_receiver_fini(&receiver);
 }
 
+// One independent unit per packet separates the initial three-unit gate
+// from steady-state queue depth. Check both sides of sequence rollover.
+static void steady_start(uint16_t first)
+{
+    ChiakiSession session = {0};
+    Trace trace = {0};
+    session.audio_sink = (ChiakiAudioSink){.user = &trace, .frame_cb = delivered};
+    ChiakiAudioReceiver receiver = {0};
+    assert(chiaki_audio_receiver_init(&receiver, &session, NULL) == CHIAKI_ERR_SUCCESS);
+    for (unsigned n = 1; n <= 12; ++n) {
+        packet(&receiver, (uint16_t)(first + n - 1), 1, 0, (uint8_t[]){n}, false);
+        assert(trace.count == (n < 3 ? 0 : n));
+        assert(receiver.jitter_buffer_count == (n < 3 ? n : 0));
+    }
+    for (unsigned n = 0; n < trace.count; ++n)
+        assert(trace.units[n] == (int)n + 1);
+    chiaki_audio_receiver_fini(&receiver);
+}
+
 static void reordered_start(void)
 {
     ChiakiSession session = {0};
@@ -73,6 +92,8 @@ static void reordered_start(void)
 
 int main(void)
 {
+    steady_start(1);
+    steady_start(65534);
     reordered_start();
     for (unsigned gap = 0; gap < 4; ++gap)
         for (unsigned copies = 0; copies < 4; ++copies) {
@@ -87,6 +108,6 @@ int main(void)
     packet(&receiver, 6, 2, 2, (uint8_t[]){6, 7, 4, 5}, true);
     assert(trace.count == 2 && trace.units[0] == 6 && trace.units[1] == 7);
     chiaki_audio_receiver_fini(&receiver);
-    puts("Verified 32 audio histories, reordered startup and unchanged haptics order.");
+    puts("Verified 32 audio histories, startup drain, reordered startup and unchanged haptics order.");
     return 0;
 }
