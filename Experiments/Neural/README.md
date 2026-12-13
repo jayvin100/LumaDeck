@@ -6,7 +6,7 @@ Run these commands at the repository root.
 
 - `Scripts/neural.sh` verifies source hashes and generates the two Metal resources before a package build. No weights are downloaded.
 - `Scripts/neural.sh verify` checks the production Swift encoder in isolation. It generates temporary resources and a standalone executable, computes five 19×13 fixtures per model, and checks all 38×26 output samples against a scalar evaluator of the original GLSL taps. The checker uses FP64 arithmetic and rounds to FP16 at the original texture boundaries. The gates are RMSE below 0.003 and maximum absolute error below 0.015 in normalized luma units. These are regression bounds from the prototype, not thresholds for visual equivalence.
-- Only after checking idle load, power, brightness and thermal conditions and excluding competing builds or GPU activity, use `LUMADECK_BENCHMARK=1 Scripts/neural.sh bench`. Record those conditions and allow cooldown between invocations. The opt-in flag is an operator acknowledgement. The script does not inspect other workloads.
+- Only after checking idle load, power, brightness and thermal conditions and excluding competing builds or GPU activity, use `LUMADECK_BENCHMARK=1 Scripts/neural.sh bench`. Record those conditions and allow cooldown between invocations. The opt-in flag is an operator acknowledgement. After compiling, the script requires a fresh idle gate before each variant.
 
 ## Encoding
 

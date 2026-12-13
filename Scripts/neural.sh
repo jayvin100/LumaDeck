@@ -30,7 +30,11 @@ python3 "$lab/generate.py" 16 --float > "$tmp/float.metal"
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macosx26.0 \
     Sources/LumaDeck/Rendering/NeuralScaler.swift "$lab/main.swift" -o "$tmp/probe"
 run() {
-    "$tmp/probe" "$mode" "$1" "$2" "$tmp"
+    if [ "$mode" = bench ]; then
+        Scripts/idle-gate.swift -- "$tmp/probe" "$mode" "$1" "$2" "$tmp"
+    else
+        "$tmp/probe" "$mode" "$1" "$2" "$tmp"
+    fi
     if [ "$mode" = verify ]; then
         for pattern in texture ramp impulse checker flat8; do
             python3 "$lab/verify.py" "$1" "$tmp/$2-$pattern.f16" "$pattern"

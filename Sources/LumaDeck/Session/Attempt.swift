@@ -53,7 +53,7 @@ final class Attempt: @unchecked Sendable {
         cb.audio = { ptr, pcm, frames in
             if let pcm {
                 let owner = Attempt.owner(ptr)
-                owner.health.touch(CACurrentMediaTime())
+                owner.health.audio(CACurrentMediaTime())
                 owner.sound.push(pcm, frames: frames)
             }
         }

@@ -2,11 +2,11 @@
 
 A personal Apple Silicon PS5 Remote Play client for a local network. The 0.1 build pairs independently, decodes low-delay HEVC in VideoToolbox, scales luma in Metal, and outputs extended-range RGB to a native macOS window. The offline lab uses the same decoder and renderer as live play.
 
-**Status** · Offline integration build. See [HANDOFF.md](HANDOFF.md) for verified results and open work. Production performance, visual parity and thermal targets require separate qualification.
+**Status** · Build 3 streamed real 1080p P010 PQ video and received audio in an owner-coordinated test. Wake and return to rest were verified. An ordinary launch loaded the saved pairing but could not reach the console. Its macOS Local Network permission still needs checking at the Mac. See [HANDOFF.md](HANDOFF.md) for the remaining acceptance work.
 
 ## Play
 
-Open `~/Applications/LumaDeck.app`. On first launch choose **Pair PS5**. Enter the console's private IPv4 address, the Base64 representation of the eight-byte PSN account ID, and the eight-digit Link Device code shown in PS5 Settings → System → Remote Play. Allow Local Network access. The linking code and account ID stay out of saved settings. The app stores its registration locally in Keychain. A changed DHCP address requires pairing again in this build.
+Open `~/Applications/LumaDeck.app`. If macOS asks whether LumaDeck can find devices on the local network, choose **Allow**. With a saved registration, the app tries to connect automatically. If the first attempt times out, check System Settings → Privacy & Security → Local Network for LumaDeck, then try **Connect** (⌘K). If there is no registration, choose **Pair PS5**. Enter the console's private IPv4 address, the Base64 representation of the eight-byte PSN account ID, and the eight-digit Link Device code shown in PS5 Settings → System → Remote Play. The linking code and account ID stay out of saved settings. The app stores its registration locally in Keychain. A changed DHCP address requires pairing again in this build.
 
 On subsequent launches LumaDeck checks the saved address and console identity. It requests wake on standby, connects, and enters fullscreen after receiving video. Use the Session menu for explicit control.
 
@@ -34,7 +34,7 @@ Scripts/package.sh
 Scripts/install.sh
 ```
 
-The first dependency build fetches pinned upstream sources and Python protobuf inside ignored `.deps`. To export the same objects from a local clone with initialized submodules, set `CHIAKI_SOURCE` to its absolute path. The app links its third-party dependencies statically. Its bundle includes native shader source and notices. Signing is local ad hoc. macOS can ask for permissions again after a rebuild. Quit the installed app before replacing it.
+The first dependency build fetches pinned upstream sources and Python protobuf inside ignored `.deps`. To export the same objects from a local clone with initialized submodules, set `CHIAKI_SOURCE` to its absolute path. The app links its third-party dependencies statically. Its bundle includes native shader source and notices. Normal launch never imports another app's preferences. A separate, explicit compatibility path can adopt one matching local registration during owner-coordinated validation. See [TESTING.md](TESTING.md). Signing is local ad hoc. macOS can ask for permissions again after a rebuild. Quit the installed app before replacing it.
 
 For a console-free session use `open -n ~/Applications/LumaDeck.app --args --offline`. [Testing](TESTING.md) covers the generated replay, correctness checks and test boundaries. See [architecture](ARCHITECTURE.md), [decisions](DECISIONS.md), [experiments](EXPERIMENTS.md), [performance history](BENCHMARKS.md) and [roadmap](ROADMAP.md).
 

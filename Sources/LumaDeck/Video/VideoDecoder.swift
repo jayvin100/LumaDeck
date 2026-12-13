@@ -13,6 +13,8 @@ final class VideoDecoder {
     private var stopped = false
     private var sets: [UInt8: Data] = [:]
     private var headerSEI: [Data] = []
+    private var profileHDR = StaticHDR()
+    private var pictureHDR = StaticHDR()
     private var active: HardwareSession?
     private let capacity = DispatchSemaphore(value: 4)
 
@@ -41,15 +43,22 @@ final class VideoDecoder {
             }
             if !unit.parameters.isEmpty {
                 sets.merge(unit.parameters) { _, new in new }
-                if unit.parameters[32] != nil { headerSEI = [] }
+                if unit.parameters[32] != nil {
+                    headerSEI = []
+                    profileHDR = StaticHDR()
+                }
             }
-            if !unit.headerSEI.isEmpty { headerSEI = unit.headerSEI }
+            if !unit.headerSEI.isEmpty {
+                headerSEI = unit.headerSEI
+                profileHDR.merge(unit.hdr)
+            }
             // Profile headers are configuration, never frames. libchiaki can
             // deliver a new header just before flushing the previous picture.
             guard let picture = unit.picture else { return true }
             nextSequence &+= 1
             event(.received)
             if unit.randomAccess, sets.count == 3 {
+                pictureHDR = profileHDR
                 let configuration = [32, 33, 34].compactMap { sets[$0] } + headerSEI
                 if active?.configuration != configuration {
                     drain()
@@ -60,6 +69,10 @@ final class VideoDecoder {
                 event(.rejected)
                 return false
             }
+            // VideoToolbox does not always expose in-band HDR10 SEI as attachments.
+            // Snapshot the active values per picture before asynchronous submission.
+            pictureHDR.merge(unit.hdr)
+            let metadata = pictureHDR
             // The live API has no PTS. This is a synthetic decode-order clock
             // for low-delay I/P input only. All latency uses the host arrival.
             let timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 60),
@@ -100,7 +113,7 @@ final class VideoDecoder {
                 // The renderer can consult format extensions for missing tags.
                 event(.decoded)
                 let frame = VideoFrame(buffer: image, sequence: sequence, arrival: arrival,
-                                       generation: generation, format: format)
+                                       generation: generation, format: format, staticHDR: metadata)
                 if !delivery.offer(frame) { event(.rejected) }
             }
             guard status == noErr else {

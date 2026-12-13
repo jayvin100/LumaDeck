@@ -75,9 +75,15 @@ struct VideoColor {
             CVBufferCopyAttachment(image, key, nil)
                 ?? frame.format.flatMap { CMFormatDescriptionGetExtension($0, extensionKey: key) }
         }
-        func sei(_ key: CFString, length: Int) -> Data? {
-            guard let value = attachment(key) as? Data, value.count == length else { return nil }
-            return value
+        func sei(_ key: CFString, length: Int, stream: Data?) -> Data? {
+            if let value = CVBufferCopyAttachment(image, key, nil) as? Data, value.count == length {
+                return value
+            }
+            if let stream, stream.count == length { return stream }
+            guard let format = frame.format,
+                  let data = CMFormatDescriptionGetExtension(format, extensionKey: key) as? Data,
+                  data.count == length else { return nil }
+            return data
         }
 
         let transfer: Float
@@ -102,8 +108,8 @@ struct VideoColor {
         default: throw RenderError("Unsupported video color primaries.")
         }
         output = ColorOutput(primaries: colorSpace as String, hdr: pq,
-                            displayInfo: pq ? sei(kCVImageBufferMasteringDisplayColorVolumeKey, length: 24) : nil,
-                            contentInfo: pq ? sei(kCVImageBufferContentLightLevelInfoKey, length: 4) : nil)
+                            displayInfo: pq ? sei(kCVImageBufferMasteringDisplayColorVolumeKey, length: 24, stream: frame.staticHDR.display) : nil,
+                            contentInfo: pq ? sei(kCVImageBufferContentLightLevelInfoKey, length: 4, stream: frame.staticHDR.light) : nil)
 
         let kr: Float, kb: Float
         switch matrix {

@@ -37,6 +37,9 @@ final class Application: NSObject, NSApplicationDelegate {
     private var requested = Quality.spatial
     private var applied = Quality.spatial
     private var automated = false
+    private var validation = false
+    private var awaitingAdoption = false
+    private var checkTicks = 0
     private var reportTimings = false
     private var offline = false
     private var activity: NSObjectProtocol?
@@ -51,6 +54,7 @@ final class Application: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = Array(CommandLine.arguments.dropFirst())
+        validation = args == ["--verify-wake-and-quit"] || args == ["--verify-standby"]
         automated = args.contains("--smoke") || args.contains("--measure")
         reportTimings = args.contains("--measure")
         offline = automated || args.contains("--offline")
@@ -84,7 +88,7 @@ final class Application: NSObject, NSApplicationDelegate {
         }
         shell.setQuality(requested)
         shell.showHome("Preparing video…", paired: false, busy: true)
-        shell.show()
+        shell.show(passive: automated || validation)
         do {
             renderer = try Renderer(layer: shell.layer, measure: measure) { [weak self] message in
                 DispatchQueue.main.async { self?.failed(message) }
@@ -103,6 +107,8 @@ final class Application: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
                 Self.abortRun("Replay did not finish within 90 seconds.")
             }
+        } else if validation {
+            beginCheck(probeOnly: args == ["--verify-standby"])
         } else if offline {
             home("Offline mode. Open a raw HEVC replay.")
         } else {
@@ -124,6 +130,51 @@ final class Application: NSObject, NSApplicationDelegate {
         let stale = attempt?.health.stale(CACurrentMediaTime()) == true
         handle(explicitQuit && !sleeping && !stale ? .quit : .terminate)
         return .terminateLater
+    }
+
+    // Only explicit, owner-coordinated launches use this path. An already
+    // awake console is never taken over. The only input is the address and
+    // nickname, supplied on standard input if LumaDeck has no saved pairing.
+    private func beginCheck(probeOnly: Bool) {
+        let configured: Registration
+        do {
+            if let saved = try Pairing.load() {
+                configured = saved
+            } else {
+                guard let host = readLine(), let name = readLine() else { Self.abortRun("Missing console selection.") }
+                configured = try LocalRegistration.matching(host: host, name: name)
+                awaitingAdoption = true
+            }
+        } catch let problem as LocalRegistration.Failure {
+            Self.abortRun("Local registration selection failed (\(problem)).")
+        } catch { Self.abortRun("Could not access LumaDeck Keychain item.") }
+        locked = true
+        let token = operation
+        home("Checking console standby…")
+        work.async { [weak self] in
+            var state: Int32 = 0
+            for _ in 0..<(probeOnly ? 25 : 8) {
+                state = ld_probe(configured.host, Array(configured.mac))
+                if state == 2 || state == -1 || (state == 1 && !probeOnly) { break }
+                Thread.sleep(forTimeInterval: 0.8)
+            }
+            guard state == 2 else {
+                Self.abortRun(state == 1 ? "Console is awake. No command sent." :
+                              state < 0 ? "Console identity mismatch." : "Console unavailable. No wake sent.")
+            }
+            Self.note("Verified matching standby response.")
+            if probeOnly { exit(0) }
+            DispatchQueue.main.async {
+                guard let self, self.operation == token else { return }
+                self.locked = false
+                self.registration = configured
+                self.connect()
+            }
+        }
+    }
+
+    nonisolated private static func note(_ line: String) {
+        FileHandle.standardOutput.write(Data(("LumaDeck check · " + line + "\n").utf8))
     }
 
     private func home(_ message: String? = nil) {
@@ -273,9 +324,11 @@ final class Application: NSObject, NSApplicationDelegate {
             shell.dismissLogin()
             attempt?.health.reset(CACurrentMediaTime())
             handle(.connected(id))
-            controller.start()
+            if validation { Self.note("Connected with controller input disabled.") }
+            else { controller.start() }
             reconcileVideo()
         case .pin:
+            if validation { Self.note("Console requires local PIN entry.") }
             loginTicket += 1
             let ticket = loginTicket
             awaitingLogin = id
@@ -288,8 +341,11 @@ final class Application: NSObject, NSApplicationDelegate {
             restricted = value
             attempt?.health.reset(CACurrentMediaTime())
             reconcileVideo()
-        case .waking: home("Waking your PS5…")
+        case .waking:
+            if validation { Self.note("Wake requested.") }
+            home("Waking your PS5…")
         case .lost(let message, let retry):
+            if validation { Self.note(message) }
             status = message
             handle(.lost(id, retryable: retry))
         case .triggers(let effects): controller.triggers(effects)
@@ -302,7 +358,16 @@ final class Application: NSObject, NSApplicationDelegate {
                                        decoded: decoded, restricted: restricted) {
         case .restricted: home("This screen is unavailable in Remote Play.")
         case .waiting: if machine.isConnected { home("Connected. Waiting for video…") }
-        case .visible: shell.showVideo(fullscreen: attempt != nil)
+        case .visible:
+            if awaitingAdoption && machine.isConnected, let registration {
+                awaitingAdoption = false
+                do {
+                    try Pairing.save(registration)
+                    if try Pairing.load() == registration { Self.note("Confirmed independent local Keychain registration.") }
+                    else { Self.note("Could not verify Keychain registration.") }
+                } catch { Self.note("Could not persist the local registration.") }
+            }
+            shell.showVideo(fullscreen: attempt != nil && !validation)
         }
     }
 
@@ -319,6 +384,10 @@ final class Application: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     guard let self, self.generation == id else { return }
                     self.decoded = true
+                    if self.validation, let info = try? VideoColor(frame) {
+                        let size = "\(CVPixelBufferGetWidth(frame.buffer))×\(CVPixelBufferGetHeight(frame.buffer))"
+                        Self.note("Hardware HEVC \(size), P010 \(info.lumaFormat == .r16Unorm), PQ \(info.output.hdr).")
+                    }
                     self.reconcileVideo()
                 }
             }
@@ -365,6 +434,17 @@ final class Application: NSObject, NSApplicationDelegate {
         }
         let next = telemetry.recommendedQuality()
         if applied != next { applied = next; renderer?.setQuality(next) }
+        if validation, machine.isConnected, !terminating, let attempt {
+            checkTicks += 1
+            if checkTicks == 1 || checkTicks.isMultiple(of: 5) {
+                Self.note(telemetry.deliveryCounts() + " • PCM callbacks \(attempt.health.audioCallbacks) • underruns \(attempt.sound.underruns)")
+            }
+            if checkTicks >= 12 && decoded && !restricted && !attempt.health.stale(now) {
+                Self.note("Intentional connected quit. Requesting standby.")
+                shell.onQuit()
+                return
+            }
+        }
         let audio = attempt.map { "\nAudio gaps \($0.sound.underruns)  ·  dropped samples \($0.sound.droppedFrames)" } ?? ""
         shell.diagnostics(telemetry.snapshot() + audio)
     }
@@ -430,11 +510,12 @@ final class Application: NSObject, NSApplicationDelegate {
     }
 
     private func failed(_ message: String) {
+        if validation { Self.note(message) }
         if automated { Self.abortRun(message) }
         leave(message)
     }
 
-    private static func abortRun(_ message: String) -> Never {
+    nonisolated private static func abortRun(_ message: String) -> Never {
         FileHandle.standardError.write(Data((message + "\n").utf8))
         exit(1)
     }

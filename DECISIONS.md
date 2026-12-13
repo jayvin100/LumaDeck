@@ -1,0 +1,25 @@
+# Decisions · 2026-12-13
+
+## 1. Native Swift and a replaceable C boundary
+
+Use AppKit for the window, lifecycle and Metal surface, SwiftUI for the lobby, Swift for orchestration, and C for the protocol ABI and real-time audio. SwiftPM builds the binary in Swift 5 language mode using the installed Swift 6.4.2 compiler. Sendable declarations over native resources rely on documented queue confinement. Strict Swift 6 language mode is follow-up work.
+
+Two independent architecture assessments favored this design. No Rust compiler was found on PATH. A Rust static library would require another toolchain, callback boundary and shutdown protocol without moving the measured workload off the GPU. [chiaki-rust](https://github.com/murilex07/chiaki-rust) did not establish Apple Silicon live-play maturity. [Bakery](https://github.com/TheMuffinMann324/bakery_ps_stream) also wraps native code. Revisit Rust when it eliminates an evidenced subsystem problem. Objective-C++ remains viable for isolated tests.
+
+## 2. Separate identity and minimal upstream footprint
+
+Use the standalone LumaDeck repository, `app.lumadeck.local`, the user Applications directory and a new Keychain item. Link Device pairing is available. A later owner-authorized live test added an explicit compatibility path for an existing local registration. Normal launch uses only LumaDeck's Keychain item. Local Git archive export plus an isolated CMake tree preserves the original checkout and avoids its generated package data. Source pins, license texts and the one cancellation change in the build copy are recorded in [the notices](THIRD_PARTY_NOTICES.md). Qt, FFmpeg decoding, libplacebo, Vulkan and MoltenVK are absent from this application. FFmpeg remains an offline fixture tool.
+
+## 3. Control-plane correctness before optimization
+
+The earlier fork's retry join is important. Match the lifetime guarantee with a distinct worker per attempt. The current upstream emits quit before the worker returns. A separate parameter-set header can arrive before the prior frame is flushed. Neither boundary can be inferred from GUI state. Use independent reducer, transport and decoding tests. Explicit connected Quit owns rest intent. A Mac wake requires deliberate reconnect to avoid turning on the console unattended.
+
+## 4. Hardware-backed rendering with a conservative initial preset
+
+Start with fixed Spatial. Keep both neural models intact and selectable. The Advanced checkerboard failure motivated mixed precision in the first and last kernels. There is no measured winner yet. Arrival-driven work and a newest-frame mailbox bound latency while preserving compressed picture dependencies. Compare display-link pacing using measured presentation deadlines before replacing this path.
+
+Use runtime Metal source compilation because the optional command-line Metal component is absent. Prewarm shaders on the rendering worker before playing. A model switch can still cause a stall. Spatial luma scaling is only one contributor to visual quality. Bilinear chroma and final resampling are the initial baseline. Evaluate alternate filters on matched moving material.
+
+## 5. Keep experimental features isolated until they earn adoption
+
+Exact frame comparisons, Core ML inference and MetalFX have standalone implementations. Queueing costs and color integrity must be compared in a full pipeline. No adaptive decision can treat a thermal pressure category as a temperature or a device preference as proof of execution. See [experiments](EXPERIMENTS.md).

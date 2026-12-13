@@ -105,7 +105,11 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         window.center()
     }
 
-    func show() {
+    func show(passive: Bool = false) {
+        if passive {
+            window.orderFrontRegardless()
+            return
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

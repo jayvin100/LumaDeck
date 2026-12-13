@@ -9,7 +9,7 @@ extension Registration {
     }
 }
 
-// No automatic migration. Only locally initiated Link Device writes this item.
+// Only Link Device or an explicitly requested, verified local adoption writes this item.
 enum Pairing {
     enum Problem: Error { case invalid, refused, keychain }
     private static let query: [String: Any] = [

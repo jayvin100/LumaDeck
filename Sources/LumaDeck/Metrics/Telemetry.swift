@@ -176,6 +176,13 @@ final class Telemetry: @unchecked Sendable {
         }
     }
 
+    func deliveryCounts() -> String {
+        lock.withLock {
+            let c = session.counts
+            return "Received \(c.received), decoded \(c.decoded), presented \(c.presented), failed \(c.failed)"
+        }
+    }
+
     func snapshot() -> String {
         let s = summary(), c = s.counts
         func ms(_ x: Double?) -> String { x.map { String(format: "%.2f", $0) } ?? "—" }

@@ -16,6 +16,7 @@ struct VideoFrame: @unchecked Sendable {
     let arrival: CFTimeInterval
     let generation: UInt64
     var format: CMFormatDescription? = nil
+    var staticHDR = StaticHDR()
 }
 enum FrameEvent: Sendable {
     case received, decoded, replaced, rejected, submitted, completed(gpuMS: Double)

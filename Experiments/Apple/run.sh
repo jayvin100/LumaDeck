@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-lab="$PWD/../../.build/apple-lab"
+lab="$(cd ../.. && pwd -P)/.build/apple-lab"
 mode=${1:-verify}
 channels=${2:-16}
 units=${3:-all}
@@ -20,7 +20,7 @@ case "$units" in cpu|cpu-ane|cpu-gpu|all) ;; *) exit 2 ;; esac
 case "$precision" in fp16|fp32) ;; *) exit 2 ;; esac
 mkdir -p "$lab/tmp"
 TMPDIR="$lab/tmp" xcrun swiftc -O -swift-version 5 -target arm64-apple-macosx26.0 \
-    -module-cache-path "$lab/modules" Lab.swift Core.swift Spatial.swift -o "$lab/apple-lab"
+    -module-cache-path "$lab/pcm" Lab.swift Core.swift Spatial.swift -o "$lab/apple-lab"
 
 compile_model() {
     model="$lab/fsrcnnx-$1-$2-$3"

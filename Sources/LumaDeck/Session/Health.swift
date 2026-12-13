@@ -12,6 +12,9 @@ final class MediaHealth: @unchecked Sendable {
     private let lock = NSLock()
     private var lastPacket: Double?
     private var lastPicture: Double?
+    private var packets = 0
+    var audioCallbacks: Int { lock.withLock { packets } }
+    func audio(_ now: Double) { lock.withLock { lastPacket = now; packets += 1 } }
 
     func touch(_ now: Double) { lock.withLock { lastPacket = now } }
     func picture(_ now: Double) { lock.withLock { lastPicture = now } }

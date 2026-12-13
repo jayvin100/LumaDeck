@@ -1,0 +1,68 @@
+# Testing
+
+`Scripts/check.sh` is offline and uses synthetic content. Do not run the GUI tests over a game or during a controlled benchmark. They briefly show the application and can take focus.
+
+## Reproduce
+
+```sh
+Scripts/check.sh
+```
+
+This builds isolated dependencies, generates shaders, runs XCTest, verifies the Metal and Core ML models against a scalar implementation, exercises GPU equality and MetalFX, creates a deterministic stream, packages the app and replays it once per fixed mode. Check the first error if any step fails.
+
+Individual checks from the repository root after dependency preparation:
+
+```sh
+Scripts/neural.sh
+swift test -j 4
+Scripts/neural.sh verify
+Experiments/Apple/run.sh verify
+Experiments/Reuse/run.sh
+Scripts/fixture.sh
+Experiments/Pipeline/run.sh verify Direct
+Experiments/Presentation/run.sh build
+Scripts/package.sh
+.build/LumaDeck.app/Contents/MacOS/LumaDeck --smoke .build/fixture.hevc Advanced
+codesign --verify --deep --strict .build/LumaDeck.app
+otool -L .build/LumaDeck.app/Contents/MacOS/LumaDeck
+```
+
+The release smoke launch bypasses registration, no matter which console is saved. It expects every access unit to decode, no failures or rejections, at least one displayed frame, and settled counts. Each decoded frame should be submitted or replaced. Submitted work should equal completed work and presented plus skipped frames. It waits for presentation callbacks up to a bounded drain. A functional pass can still have drops or uneven pacing. Measure those separately.
+
+The generated fixture is 120 frames of Annex B HEVC Main10, 1920×1080 at 60 Hz, video-range BT.2020 non-constant-luminance with PQ, left chroma and HDR10 metadata. It includes steps, ramps, saturated bars, thin moving geometry, source pairs and stills. The encoder uses no B frames, AUD delimiters and repeated headers. The SHA-256 observed with FFmpeg 9.1 and x265 4.3 was `945f99f55ca79dca418dfece29e2a3f768aa862a2f95416e56eafd6834f9b535`. Retain the same bitstream across candidates. An intentional repeat at the encoder input need not be bit-identical after decode.
+
+## Checkpoints
+
+- The integrated XCTest suite covers session effect ordering, stale IDs, cancellation, wake without reconnection, quit/disconnect races, startup visibility, silent-loss thresholds, metrics reset and histogram math, adaptive decisions, private-host validation, identity matching, ring-buffer behavior, gamepad mapping, trigger parsing, Annex B assembly, replay boundaries, P010 plane mapping, GPU color reference patches and neural dispatch.
+- Separate tests of the model cover textures, a ramp, impulses, a checkerboard and a constant input. GPU reuse tests mutate individual luma and chroma values and invalidate context keys. These tests do not validate real motion quality.
+- [The separate display trial](Experiments/Presentation/README.md) requires a free built-in display. Run `Experiments/Presentation/run.sh verify Spatial arrival` and repeat with `Spatial link` and `Advanced arrival`. It opens a passive screen-sized window and checks frame accounting without reporting timing.
+- The offscreen pipeline runs production decoding and rendering with a private target. A real window is required for drawable timing. Neither establishes end-to-end input latency.
+- For a real account, only the owner should type the linking code, login PIN or account information into the local app. Never include any of these values in a test log.
+
+## Coordinated live acceptance
+
+Wait for the owner to confirm a free console for each live test. Keep the fallback closed while connected. Never run these checks as part of an automated build. On a fresh Mac use Pair PS5. If the app already offers Connect, use the saved pairing. Resolve any Local Network prompt locally. A command-line launch and a Finder launch may have different access. Always verify the ordinary launch separately.
+
+### Optional live validation with a saved pairing
+
+The following diagnostic commands contact the actual console. Use only during the agreed test. `--verify-standby` sends a targeted status query and waits for a matching rest response. It does not send a wake or rest command. `--verify-wake-and-quit` requires a matching console in standby at preflight. It requests wake, connects without controller input and shows video in a window. After 12 connected timer ticks with video and a healthy stream it calls the same intentional quit handler as the application menu. If the console requests local login, the connection fails or video never becomes available, the normal failure UI may remain open. Monitor the run. Verify the outcome with a separate standby check.
+
+```sh
+app="$HOME/Applications/LumaDeck.app/Contents/MacOS/LumaDeck"
+"$app" --verify-standby </dev/null
+"$app" --verify-wake-and-quit </dev/null
+"$app" --verify-standby </dev/null
+```
+
+Only these two verification modes can use a compatible local registration when LumaDeck has no saved item. This requires an explicitly authorized private selection on standard input, with the address and exact console nickname on separate lines. The commands above close that input. The app reads just the matching registration through preferences, rejects ambiguous records and never reads a login PIN. Only a connected video session can save the selected registration in LumaDeck's own Keychain item. Do not dump the original settings, save personal inputs in scripts, or print registration material.
+
+### Interactive acceptance
+
+At each step check the observable result before moving on.
+
+1. Confirm gameplay video, HDR negotiation, audio and fullscreen. Toggle ⌘I. Check for missing transfer tags, stalls, repeated drops or persistent audio gaps. Compare shadows, highlights and HUD with the fallback under matched conditions.
+2. Try USB and Bluetooth separately. Check sticks and Y direction, triggers, face buttons, menu and system buttons, touch release and motion. Unplug under input and verify neutral output and hot-plug recovery. Check adaptive effects and recovery after removing resistance.
+3. Check output route changes, lip sync and drift. Change window scale and reconnect the display. Check content restrictions and login cancellation.
+4. Disconnect with ⇧⌘D. Confirm the console remains on. Reconnect on demand. Confirm Mac sleep, interrupted startup, silent network loss and generic termination never send rest. Verify retry stops after its budget and stale frames cannot resurface.
+5. Only with the owner ready to end play, check connected ⌘Q and confirm the console actually enters rest. A successful enqueue does not prove this. Relaunch from Finder and test targeted wake.
+6. Collect controlled trials, matched 30–60 minute thermal runs and a multi-hour candidate session. Never capture or publish personal footage or session reports. Keep the previous Dock workflow until the owner accepts the result.

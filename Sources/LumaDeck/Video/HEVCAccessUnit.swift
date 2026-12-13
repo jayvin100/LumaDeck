@@ -7,6 +7,7 @@ import Foundation
 struct HEVCAccessUnit {
     let parameters: [UInt8: Data]
     let headerSEI: [Data]
+    let hdr: StaticHDR
     let picture: CMBlockBuffer?
     let randomAccess: Bool
 
@@ -39,6 +40,7 @@ struct HEVCAccessUnit {
         var sets: [UInt8: Data] = [:]
         var payload: [Range<Int>] = []
         var sliceType: UInt8?
+        var metadata = StaticHDR()
         for range in ranges {
             let i = range.lowerBound
             guard range.count >= 3, bytes[i] & 0x80 == 0, bytes[i+1] & 7 != 0 else { return nil }
@@ -47,6 +49,9 @@ struct HEVCAccessUnit {
                 guard sliceType == nil, sets[type] == nil else { return nil }
                 sets[type] = Data(bytes[range])
                 continue
+            }
+            if type == 39 || type == 40 {
+                metadata.read(bytes[range].dropFirst(2))
             }
             if type < 32 {
                 // Reject a truncated picture or multiple pictures in a single callback.
@@ -58,6 +63,7 @@ struct HEVCAccessUnit {
             }
             payload.append(range)
         }
+        hdr = metadata
         parameters = sets
         guard let sliceType else {
             headerSEI = payload.compactMap { range in
