@@ -19,9 +19,16 @@ struct InputQueue {
                 pending.removeLast()
             }
         }
-        // A stalled transport can exhaust the history budget. Drop the oldest
-        // snapshot, never the newest complete state (including all releases).
-        if pending.count == Self.capacity { pending.removeFirst() }
+        // Under pressure discard intermediate trigger or contact movement
+        // before sacrificing a button edge, trigger release or finger lift.
+        // A queue of all distinct transitions still keeps the newest states.
+        if pending.count == Self.capacity {
+            let redundant = pending.indices.first { i in
+                let next = i + 1 < pending.count ? pending[i + 1] : input
+                return pending[i].sameEdges(as: next)
+            }
+            pending.remove(at: redundant ?? 0)
+        }
         pending.append(input)
         guard !draining else { return false }
         draining = true
@@ -46,6 +53,11 @@ private extension LDInput {
         buttons == other.buttons && l2 == other.l2 && r2 == other.r2 &&
         touch0 == other.touch0 && (touch0 < 0 || (x0 == other.x0 && y0 == other.y0)) &&
         touch1 == other.touch1 && (touch1 < 0 || (x1 == other.x1 && y1 == other.y1))
+    }
+
+    func sameEdges(as other: LDInput) -> Bool {
+        buttons == other.buttons && (l2 == 0) == (other.l2 == 0) && (r2 == 0) == (other.r2 == 0) &&
+        touch0 == other.touch0 && touch1 == other.touch1
     }
 
     func sameMotion(as other: LDInput) -> Bool {

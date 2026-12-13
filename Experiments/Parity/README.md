@@ -9,7 +9,7 @@ Experiments/Parity/run.sh verify --fixed-peak
 Experiments/Pipeline/run.sh truth Playback
 ```
 
-`build` only compiles. The default `check` runs the same pixel verification after an idle preflight. All operations are untimed. Keep clients closed during the test. The result includes GPU readback, extra copies and synchronization. Never use elapsed time for speed comparisons.
+`build` only compiles. The default `check` runs the same pixel verification after an idle preflight. Pixel verification is untimed. Keep clients closed during the test. Pixel comparisons include GPU readback, extra copies and synchronization. Never use elapsed time from that path for speed comparisons.
 
 ## Procedure
 
@@ -22,3 +22,20 @@ Experiments/Pipeline/run.sh truth Playback
 ## Limits
 
 This is an offline reconstruction of the HQ rendering settings. It excludes the old application’s Qt integration, live configuration, swapchain, OS tone mapping, panel response and timing. One synthetic scene cannot establish general perceptual quality. See [the results](../../BENCHMARKS.md#paired-hdr-rendering).
+
+## Isolated render cost
+
+The separate cost runner uses the same models and color settings, with 3024×1701 render targets. The fixed-peak option applies only to the pixel experiment. Leave the reference manifest available to initialize the shared lab. Use the same clip for every paired comparison. The available inputs are `reference`, `fixture` and `motion`.
+
+```sh
+Experiments/Parity/run.sh check-cost reference
+LUMADECK_BENCHMARK=1 Experiments/Parity/run.sh cost reference > .build/paired-cost.log 2>&1
+```
+
+The first command checks 120 consecutive pairs without timings. The second command runs under the serial idle gate. After 120 warmup pairs, every visit measures four loops of 120 frames, alternating which arm goes first on consecutive frames and reversing the order for the same picture on each loop.
+
+Each pair uses one decoded P010 image. Before either timer starts, upload the reference planes, finish those uploads on the Vulkan device and create the native texture views. Time host calls through GPU completion for each renderer, including command setup, submission, synchronization and HQ pass checks. No output readback or pixel scoring occurs during the test. Require the full set of passes on every HQ image. Peak detection, tone mapping, filters, API cost and the final color representations differ between arms.
+
+Compare the p95 of the two wall-time series and repeat with the same setup. The input runs without pacing and both render calls share the same hardware in sequence. This excludes decoding, staging, compositing by macOS and waiting for display. It cannot establish whole-client speed, GPU-only time, sustained 60 fps or controller latency.
+
+After a successful run use `python3 Experiments/Parity/summarize.py .build/paired-cost.log`. It reports nearest-rank p95 values in ms and divides HQ p95 by native p95 for the full visit and by which renderer ran first. Each subgroup contains 240 samples. Skew between the two orders can reveal power-state or queue effects.

@@ -17,7 +17,8 @@ struct LDAudio {
     uint64_t lastOverrun;
     bool primed, recovering;
     uint32_t refill;
-    int16_t previous[2];
+    int16_t previous[2], ramp_from[2];
+    uint32_t ramp_left;
     bool playing, clock_valid;
     double next_sample;
     _Atomic uint64_t clock_jumps, pulls, depth_sum;
@@ -172,18 +173,30 @@ uint64_t ld_audio_dropped(const LDAudio *s)
         + atomic_load_explicit(&s->trimmed, memory_order_relaxed);
 }
 
-// Keep continuous audio bit-for-bit intact. At a discontinuity only, blend
-// from the previous output value over at most 1 ms. A padded tail may
-// contain a short decay, so the output unit must not discard it as silence.
-static void transition(int16_t *out, uint32_t channels, const int16_t *previous, uint32_t length)
+// Keep continuous PCM intact. A short tail (even a single missing frame)
+// must not squeeze a 1 ms transition into the end of this callback. Carry
+// its phase and original sample across callbacks. A new discontinuity starts
+// from the last actual output, including any unfinished transition.
+static void transition(LDAudio *s, int16_t *out, uint32_t frames, bool begin)
 {
+    const uint32_t span = s->rate / 1000;
+    if (begin) {
+        s->ramp_left = span;
+        for (uint32_t c = 0; c < s->channels; ++c)
+            s->ramp_from[c] = s->previous[c];
+    }
+    const uint32_t length = frames < s->ramp_left ? frames : s->ramp_left;
     for (uint32_t i = 0; i < length; ++i) {
-        for (uint32_t c = 0; c < channels; ++c) {
-            int32_t value = out[i * channels + c];
-            int32_t start = previous[c];
-            out[i * channels + c] = (int16_t)(start + (value - start) * (int32_t)(i + 1) / (int32_t)length);
+        const int32_t phase = (int32_t)(span - s->ramp_left + i + 1);
+        for (uint32_t c = 0; c < s->channels; ++c) {
+            const int32_t value = out[i * s->channels + c];
+            const int32_t start = s->ramp_from[c];
+            out[i * s->channels + c] = (int16_t)(start + (value - start) * phase / (int32_t)span);
         }
     }
+    s->ramp_left -= length;
+    for (uint32_t c = 0; c < s->channels; ++c)
+        s->previous[c] = out[(frames - 1) * s->channels + c];
 }
 
 bool ld_audio_mix(LDAudio *s, int16_t *output, uint32_t frames)
@@ -191,22 +204,14 @@ bool ld_audio_mix(LDAudio *s, int16_t *output, uint32_t frames)
     if (!frames) return false;
     const uint64_t before = ld_audio_trimmed(s);
     const uint32_t count = ld_audio_pull(s, output, frames);
-    const uint32_t span = s->rate / 1000;
-    const bool was_playing = s->playing;
-    if (count && (!was_playing || ld_audio_trimmed(s) != before))
-        transition(output, s->channels, s->previous, count < span ? count : span);
-    if (count) {
-        for (uint32_t c = 0; c < s->channels; ++c)
-            s->previous[c] = output[(count - 1) * s->channels + c];
-    }
+    // Don't mark a continuation of the fade to silence as silent.
+    const bool audible = count || s->playing || s->ramp_left;
+    if (count)
+        transition(s, output, count, !s->playing || ld_audio_trimmed(s) != before);
+    if (count < frames && audible)
+        transition(s, output + count * s->channels, frames - count, count || s->playing);
     s->playing = count == frames;
-    if (!s->playing) {
-        const uint32_t pad = frames - count;
-        if (was_playing || count)
-            transition(output + count * s->channels, s->channels, s->previous, pad < span ? pad : span);
-        s->previous[0] = s->previous[1] = 0;
-    }
-    return count || was_playing;
+    return audible;
 }
 
 uint64_t ld_audio_clock_jumps(const LDAudio *s)
@@ -280,13 +285,15 @@ int32_t ld_audio_start(LDAudio *s)
 
 void ld_audio_stop(LDAudio *s)
 {
-    if (!s->unit) return;
-    AudioOutputUnitStop(s->unit);
-    AudioUnitUninitialize(s->unit);
-    AudioComponentInstanceDispose(s->unit);
-    s->unit = NULL;
+    if (s->unit) {
+        AudioOutputUnitStop(s->unit);
+        AudioUnitUninitialize(s->unit);
+        AudioComponentInstanceDispose(s->unit);
+        s->unit = NULL;
+    }
     s->clock_valid = false;
     s->playing = false;
+    s->ramp_left = 0;
     s->previous[0] = s->previous[1] = 0;
     s->primed = false;
     s->recovering = false;

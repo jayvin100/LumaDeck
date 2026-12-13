@@ -87,12 +87,14 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
     private var badge: NSTextField?
     var ticks: [(time: Double, period: Double)] = []
     var observedWindow = false
+    private var returningToDesktop = false
     var player: Replay!
     var trial: Trial!
     private var mode: Quality!
     let args = CommandLine.arguments
     let warmup = 120
     var bench: Bool { args[1] == "bench" }
+    private let verifyHandoff = ProcessInfo.processInfo.environment["LUMADECK_LAB_HANDOFF"] == "1"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let trial = Trial(args), args[1] == "verify" || (bench && ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1"),
@@ -116,28 +118,63 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             NotificationCenter.default.addObserver(self, selector: #selector(leavingFullscreen),
                 name: NSWindow.willExitFullScreenNotification, object: window)
             shell.show()
-            DispatchQueue.main.async { shell.showVideo(fullscreen: true) }
+            DispatchQueue.main.async { [self] in enterWhenActive() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [self] in
-                if extent == .zero { stop("Fullscreen transition did not finish") }
+                if extent == .zero {
+                    stop("Fullscreen not ready. Active \(NSApp.isActive), visible \(shell.expectsPresentation), fullscreen \(window.styleMask.contains(.fullScreen))")
+                }
             }
         } else {
-            start(view: borderlessView())
+            let view = borderlessView()
+            window.orderFrontRegardless()
+            startWhenVisible(view)
         }
+    }
+
+    private func startWhenVisible(_ view: NSView, attempts: Int = 100) {
+        guard window.occlusionState.contains(.visible) else {
+            guard attempts > 0 else { stop("Passive window did not become visible") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in
+                startWhenVisible(view, attempts: attempts - 1)
+            }
+            return
+        }
+        start(view: view)
+    }
+
+    private func enterWhenActive() {
+        guard NSApp.isActive, window.isKeyWindow, window.occlusionState.contains(.visible) else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in enterWhenActive() }
+            return
+        }
+        shell?.showVideo(fullscreen: true)
     }
 
     @objc private func enteredFullscreen(_ notification: Notification) {
         // Run after the delegate has cleared the transition flag and AppKit
         // has updated the backing size. The warmup starts only after this.
-        DispatchQueue.main.async { [self] in
-            guard let shell, shell.expectsPresentation, NSApp.isActive,
-                  window.styleMask.contains(.fullScreen), extent == .zero
-            else { stop("Inactive fullscreen playback window") }
-            shell.labSurface.layoutSubtreeIfNeeded()
-            start(view: shell.labSurface)
-        }
+        DispatchQueue.main.async { [self] in startWhenVisible() }
     }
 
-    @objc private func leavingFullscreen(_ notification: Notification) { stop("Exited fullscreen during trial") }
+    private func startWhenVisible() {
+        guard let shell, extent == .zero else { return }
+        // Space activation and the first occlusion notification can follow
+        // didEnterFullScreen. The launch timeout still bounds this wait.
+        guard shell.expectsPresentation, NSApp.isActive, window.styleMask.contains(.fullScreen) else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in startWhenVisible() }
+            return
+        }
+        shell.labSurface.layoutSubtreeIfNeeded()
+        start(view: shell.labSurface)
+    }
+
+    @objc private func leavingFullscreen(_ notification: Notification) {
+        if !returningToDesktop { stop("Exited fullscreen during trial") }
+    }
+
+    @objc private func returnedToDesktop(_ notification: Notification) {
+        DispatchQueue.main.async { exit(0) }
+    }
 
     private func borderlessView() -> NSView {
         guard let screen = NSScreen.main else { stop("Display unavailable") }
@@ -195,6 +232,10 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
                 renderer.labUpscale = try candidate.make(device)
             }
             if trial.schedule.doubleBuffered { layer.maximumDrawableCount = 2 }
+            if verifyHandoff {
+                guard !bench, trial.schedule == .arrival else { stop("Handoff injection requires verify arrival") }
+                renderer.labHoldDrawableAt = UInt64(warmup + 30)
+            }
             renderer.labSplit = trial.schedule.early
             renderer.labKeepFresh = trial.schedule == .fresh
             renderer.labMinimumDuration = trial.minimumMS.map { $0 / 1000 }
@@ -213,7 +254,6 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             let decoder = VideoDecoder(generation: 1, measure: measure, output: { source.offer($0) },
                                        failure: { stop($0) })
             let input = DecoderInput(decoder, count: warmup + n, profile: trial.profile)
-            if !setup.fullscreen { window.orderFrontRegardless() }
             var options: ProcessInfo.ActivityOptions = [.userInitiated, .idleDisplaySleepDisabled]
             if setup.latencyCritical { options.insert(.latencyCritical) }
             activity = ProcessInfo.processInfo.beginActivity(options: options, reason: "Offline presentation experiment")
@@ -241,9 +281,8 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
 
     private func checkWindow() {
         guard observedWindow else { return }
-        guard window.occlusionState.contains(.visible), layer.drawableSize == extent else {
-            stop("Window obscured or resized")
-        }
+        guard window.occlusionState.contains(.visible) else { stop("Window obscured during trial") }
+        guard layer.drawableSize == extent else { stop("Drawable resized during trial") }
         if setup.fullscreen && (!NSApp.isActive || shell?.expectsPresentation != true || !window.styleMask.contains(.fullScreen)) {
             stop("Inactive fullscreen playback window")
         }
@@ -285,6 +324,10 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         guard report.targeted == (trial.schedule.timed ? report.presented + report.skipped : 0)
         else { stop("Target accounting mismatch") }
         checkWindow()
+        if verifyHandoff {
+            guard feed.delivery.completedHandoff(after: warmup + 30) else { stop("Missing injected drawable handoff") }
+            print("Verified handoff to a newer displayed frame without reacquiring the drawable.")
+        }
         if bench {
             let span = report.firstArrival...report.lastArrival
             let activeTicks = ticks.filter { span.contains($0.time) }
@@ -307,7 +350,15 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             print("Verified \(args[2]) \(args[3]) \(trial.profile.rawValue) callback accounting on a \(Int(extent.width))×\(Int(extent.height)) drawable, fullscreen \(setup.fullscreen).")
         }
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
-        exit(0)
+        guard setup.fullscreen, let shell else { exit(0) }
+        // Complete the Space transition before the next independent process
+        // attempts to enter fullscreen. No sample spans this teardown.
+        observedWindow = false
+        returningToDesktop = true
+        NotificationCenter.default.addObserver(self, selector: #selector(returnedToDesktop),
+            name: NSWindow.didExitFullScreenNotification, object: window)
+        shell.showHome("Offline playback complete.", paired: false, busy: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { stop("Fullscreen exit timed out") }
     }
 }
 

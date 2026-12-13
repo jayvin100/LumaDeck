@@ -50,7 +50,11 @@ final class Attempt: @unchecked Sendable {
             let now = CACurrentMediaTime()
             let owner = Attempt.owner(ptr)
             owner.health.video(now, bytes: count, lost: lost, recovered: recovered)
-            return owner.decoder.push(UnsafeRawBufferPointer(start: bytes, count: count), arrival: now)
+            var wait = 0.0
+            let ok = owner.decoder.push(UnsafeRawBufferPointer(start: bytes, count: count), arrival: now,
+                                        onAdmissionWait: { wait = $0 })
+            owner.health.videoHandled(start: now, end: CACurrentMediaTime(), admissionWait: wait)
+            return ok
         }
         cb.videoFECFailure = { ptr in Attempt.owner(ptr).health.videoFECFailure() }
         cb.audioFormat = { ptr, rate, channels in Attempt.owner(ptr).sound.configure(rate: rate, channels: channels) }

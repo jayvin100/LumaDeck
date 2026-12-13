@@ -5,7 +5,7 @@ import QuartzCore
 /// configuration values or identifiers are written to disk here.
 final class Telemetry: @unchecked Sendable {
     struct Counts: Encodable {
-        var received = 0, decoded = 0, replaced = 0, rejected = 0
+        var received = 0, decoded = 0, replaced = 0, rejected = 0, cancelled = 0
         var submitted = 0, completed = 0, presented = 0, skipped = 0, failed = 0, reused = 0
         var withinOnePeriod = 0, within25ms = 0, withinTwoPeriods = 0
         var gpuTimeUnavailable = 0, outOfOrderPresentation = 0, gapsOver25ms = 0
@@ -16,7 +16,7 @@ final class Telemetry: @unchecked Sendable {
         var regularInputPairs = 0, displayGapsWithRegularInput = 0
         var settled: Bool {
             failed == 0 && rejected == 0 && received > 0 && received == decoded &&
-            decoded == submitted + replaced && submitted == completed && submitted == presented + skipped
+            decoded == submitted + replaced + cancelled && submitted == completed && submitted == presented + skipped
         }
     }
 
@@ -48,7 +48,8 @@ final class Telemetry: @unchecked Sendable {
                 replacementWaits.add(wait)
                 return
             case .completed(_, let wait, let end):
-                waits.add(wait)
+                // A handed-off drawable requires no second acquisition.
+                waits.add(wait, includeZero: true)
                 guard end > 0 && end.isFinite else { return }
                 if slots[i].source != sequence { slots[i] = Slot(source: sequence) }
                 slots[i].gpuEnd = end
@@ -101,6 +102,7 @@ final class Telemetry: @unchecked Sendable {
                 priorInput = arrival
             case .decoded: counts.decoded += 1
             case .rejected: counts.rejected += 1
+            case .cancelled: counts.cancelled += 1
             case .reused: counts.reused += 1
             case .replaced: counts.replaced += 1
             case .replacedAfterWait:

@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <dispatch/dispatch.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,14 +15,24 @@
 #include <chiaki/discovery.h>
 #include <chiaki/opusdecoder.h>
 #include <chiaki/session.h>
+#include <chiaki/thread.h>
 
 static pthread_once_t initialization = PTHREAD_ONCE_INIT;
 static bool initialized;
 static ChiakiLog silent;
 
+// Registered once before creating any session. The hook runs on the new
+// pthread itself. Leave discovery, management and other workers at default QoS.
+static void prioritize_playback(ChiakiThreadName name, void *unused) {
+    (void)unused;
+    if (name == CHIAKI_THREAD_NAME_TAKION || name == CHIAKI_THREAD_NAME_FEEDBACK)
+        (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+}
+
 static void initialize(void) {
     chiaki_log_init(&silent, 0, NULL, NULL);
     initialized = chiaki_lib_init() == CHIAKI_ERR_SUCCESS;
+    if (initialized) chiaki_thread_set_affinity_cb(prioritize_playback, NULL);
 }
 
 static bool ready(void) {

@@ -27,16 +27,28 @@ struct PadState {
         return UInt8((max(0, min(value, 1)) * 255).rounded())
     }
 
+    mutating func button(_ bit: Int, pressed: Bool) {
+        let mask = UInt32(1) << bit
+        if pressed { input.buttons |= mask } else { input.buttons &= ~mask }
+    }
+
+    mutating func stick(right: Bool, x: Float, y: Float) {
+        if right { (input.rx, input.ry) = (Self.axis(x), Self.axis(-y)) }
+        else { (input.lx, input.ly) = (Self.axis(x), Self.axis(-y)) }
+    }
+
+    mutating func trigger(right: Bool, value: Float) {
+        if right { input.r2 = Self.trigger(value) }
+        else { input.l2 = Self.trigger(value) }
+    }
+
     mutating func controls(lx: Float, ly: Float, rx: Float, ry: Float,
                            l2: Float, r2: Float, pressed: (Int) -> Bool) {
-        input.buttons = 0
-        for bit in 0..<16 where pressed(bit) { input.buttons |= 1 << bit }
-        input.lx = Self.axis(lx)
-        input.ly = Self.axis(-ly)
-        input.rx = Self.axis(rx)
-        input.ry = Self.axis(-ry)
-        input.l2 = Self.trigger(l2)
-        input.r2 = Self.trigger(r2)
+        for bit in 0..<16 { button(bit, pressed: pressed(bit)) }
+        stick(right: false, x: lx, y: ly)
+        stick(right: true, x: rx, y: ry)
+        trigger(right: false, value: l2)
+        trigger(right: true, value: r2)
     }
 
     /// DualSense exposes two direction pads without an independent finger-down

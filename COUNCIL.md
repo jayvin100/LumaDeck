@@ -1,6 +1,6 @@
 # LumaDeck engineering council · 2026-12-13
 
-**Decision** · Keep a single native playback renderer in a standalone preview. Preserve the last working client. Hold an everyday replacement until ordinary launch, delivery, motion quality, input, audio and sustained use are verified. No evidence yet establishes a quality-preserving 2× improvement over either the dense reference or the previous application.
+**Decision** · Keep a single native playback renderer in a standalone preview. Preserve the last working client. Hold an everyday replacement until ordinary launch, delivery, motion quality, input, audio and sustained use are verified. [Paired timing](BENCHMARKS.md#hq-and-native-render-cost) puts offscreen render-to-finish cost near half that of HQ with the original 16-channel shader. The motion visits fell just short of 2×. Whole-client performance, perceived parity and halving the native dense cost remain open.
 
 ## Scope and evidence
 
@@ -136,3 +136,9 @@ The two additional **Opus 5.5** reviews agree about the lab mismatch, final resa
 - **Audio and recording.** The pinned receiver already requests Opus concealment for missing units. A ring underrun can occur independently. The current recorder forces a drain before rotating into the next section, and diagnostics formatting is skipped while hidden. The full-rate recorder check covered rollover. A matched replay with and without the recorder is still needed to quantify cost. The first nonzero rumble creates the haptic engine. Measure first-use delay before adding startup work.
 
 No new playback preset, data capture, system setting or bitrate change follows from these reviews. The [offline checks](BENCHMARKS.md#timing-and-recovery-checks) cover counting and recovery behavior. Fullscreen delivery, speaker synchronization, physical input latency, long-session power and perceived quality still require separate evidence.
+
+### Build 11 follow-up
+
+Two fresh code reviews covered the implementation after the four-seat review. Reproduced and fixed a repeated audio start with a changed width, a missing zero in the drawable-wait histogram, a dropped pending-frame outcome during cancellation and audio gap counters sampled on opposite sides of a section boundary. Check the [offline comparisons](BENCHMARKS.md#build-11--offline-comparisons) for numerical and delivery results.
+
+The response to the side review keeps one playback profile, the advertised protocol window, 40 Mbps request, immediate display submission and the three-drawable policy. The receiver requests 2 MiB locally. The controller and feedback queues no longer depend on main-thread responsiveness for ordinary input. Keep on-screen overlays available when requested. Sharing gameplay, second controller mode, capture of gameplay, changes to macOS network settings and alternate presets are outside this build.

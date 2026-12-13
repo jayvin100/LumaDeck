@@ -5,6 +5,7 @@ import Foundation
 struct PlaybackTrial {
     struct Counters {
         let bytes, lost, recovered, videoFECFailures: Int
+        let receiveWork: MediaHealth.ReceiveWork
         let audio: AudioAccounting.Totals
         let audioArrivalGaps, concealments, decoderMisses, overlappingPauses: Int
         let queued: UInt32
@@ -17,12 +18,13 @@ struct PlaybackTrial {
             lost = video?.lost ?? 0
             recovered = video?.recovered ?? 0
             videoFECFailures = video?.fecFailures ?? 0
+            let receive = attempt?.health.receiveSnapshot
+            receiveWork = receive?.work ?? .init()
+            overlappingPauses = receive?.paired ?? 0
+            audioArrivalGaps = receive?.audioGaps ?? 0
+            concealments = receive?.concealed ?? 0
+            decoderMisses = receive?.missed ?? 0
             audio = attempt?.sound.totals ?? .init()
-            overlappingPauses = attempt?.health.overlappingPauses ?? 0
-            audioArrivalGaps = attempt?.health.audioArrivalGaps ?? 0
-            let issues = attempt?.health.audioIssues
-            concealments = issues?.concealments ?? 0
-            decoderMisses = issues?.decoderMisses ?? 0
             queued = attempt?.sound.queuedFrames ?? 0
             var usage = rusage()
             if getrusage(RUSAGE_SELF, &usage) == 0 {
@@ -44,6 +46,7 @@ struct PlaybackTrial {
         let videoMbps, minSampleMbps, maxSampleMbps: Double?
         let bitrateSamples: Int
         let lost, recovered, videoFECFailures: Int
+        let receiveWork: MediaHealth.ReceiveWork?
         let acceptedAudioFrames, audioPulls, postPullQueueFrameSum: UInt64
         let audioGaps, audioDrops, renderedAudioFrames: UInt64
         let audioRejectedFrames, audioPaddingFrames, audioClockJumps: UInt64
@@ -146,6 +149,7 @@ struct PlaybackTrial {
                       minSampleMbps: lowRate, maxSampleMbps: highRate, bitrateSamples: rateSamples,
                       lost: end.lost - first.lost, recovered: end.recovered - first.recovered,
                       videoFECFailures: end.videoFECFailures - first.videoFECFailures,
+                      receiveWork: live ? end.receiveWork.since(first.receiveWork) : nil,
                       acceptedAudioFrames: delta(\.accepted), audioPulls: delta(\.pulls),
                       postPullQueueFrameSum: delta(\.depthSum),
                       audioGaps: delta(\.gaps), audioDrops: delta(\.dropped), renderedAudioFrames: delta(\.rendered),

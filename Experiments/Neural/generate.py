@@ -6,10 +6,13 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument('width', type=int, choices=(8, 16))
+parser.add_argument('--strips', action='store_true', help='Offline vertical-offset addressing for 16-channel strips')
 precision = parser.add_mutually_exclusive_group()
 precision.add_argument('--float', action='store_true', help='Use FP32 weights and arithmetic for all layers')
 precision.add_argument('--half', action='store_true', help='Reproduce the original FP16 experiment')
 args = parser.parse_args()
+if args.strips and (args.width != 16 or args.half or args.float):
+    parser.error('Strips use the native 16-channel mixed-precision model')
 groups = args.width // 4
 # Pin the exact original model, since tap extraction is specific to its GLSL.
 digests = {
@@ -88,6 +91,8 @@ for step in range(6):
         print('#ifdef LD_SELECTIVE')
         print('  const device uint *work [[buffer(0)]],')
         print('#endif')
+    if args.strips and step in (0, 5):
+        print('  constant uint4 &strip [[buffer(1)]],')
     print('  uint2 xy [[thread_position_in_grid]]) {')
     if args.width == 16:
         print('#ifdef LD_SELECTIVE')
@@ -100,11 +105,16 @@ for step in range(6):
     single = args.float or (not args.half and args.width == 16 and step in (0, 5))
     print('  using V = float4; using M = float4x4;' if single else
           '  using V = half4; using M = half4x4;')
-    print('  float2 uv = float2(xy) + 0.5f;')
+    if args.strips and step in (0, 5):
+        offset = 'x' if step == 0 else 'y'
+        print(f'  float2 uv = float2(xy + uint2(0, strip.{offset})) + 0.5f;')
+    else:
+        print('  float2 uv = float2(xy) + 0.5f;')
     if step == 5:
         layer([passes[-2]], 'y')
+        dest = '(xy + uint2(0, strip.z))' if args.strips else 'xy'
         for c in range(4):
-            print(f'  dst.write(half4(y0[{c}]), xy*2 + uint2({c//2},{c%2}));')
+            print(f'  dst.write(half4(y0[{c}]), {dest}*2 + uint2({c//2},{c%2}));')
     else:
         prefix = 'f' if step == 0 else 'm'
         layer(passes[step*groups:(step+1)*groups], prefix)

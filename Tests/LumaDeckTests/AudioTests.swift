@@ -187,6 +187,61 @@ final class AudioTests: XCTestCase {
         XCTAssertEqual(ld_audio_rendered(ring), 1920)
     }
 
+    func testMixerCarriesTheWholeFadeAcrossShortPaddingTails() throws {
+        let pcm = Array(repeating: [Int16(24000), Int16(-24000)], count: 1536).flatMap { $0 }
+        for rate: UInt32 in [8000, 12000, 16000, 24000, 48000] {
+            let span = Int(rate / 1000)
+            // Includes the 32-frame tail possible with 480-frame packets
+            // and 512-frame pulls, and a one-frame tail at a route change.
+            for tail in 1...span {
+                let ring = try XCTUnwrap(ld_audio_create(rate, 2))
+                defer { ld_audio_destroy(ring) }
+                let frames = UInt32(1536 - tail)
+                var out = [Int16](repeating: 0, count: 1024)
+                XCTAssertEqual(ld_audio_push(ring, pcm, frames), frames)
+                for _ in 0..<3 { XCTAssertTrue(ld_audio_mix(ring, &out, 512)) }
+                var fade = Array(out.suffix(tail * 2))
+                for _ in tail..<span {
+                    // The output unit must play the continuation even when
+                    // there is no source PCM in this callback.
+                    XCTAssertTrue(ld_audio_mix(ring, &out, 1))
+                    fade += out.prefix(2)
+                }
+                for i in 0..<span {
+                    let sample = Int16(24000 - 24000 * (i + 1) / span)
+                    XCTAssertEqual(fade[i * 2], sample)
+                    XCTAssertEqual(fade[i * 2 + 1], -sample)
+                }
+                XCTAssertEqual(ld_audio_padding(ring), UInt64(span))
+                XCTAssertEqual(ld_audio_rendered(ring), UInt64(frames))
+                XCTAssertEqual(ld_audio_underruns(ring), 1)
+                XCTAssertFalse(ld_audio_mix(ring, &out, 1))
+            }
+        }
+    }
+
+    func testShortStartupRampAndResetWithoutOpeningDevice() throws {
+        let ring = try XCTUnwrap(ld_audio_create(48000, 1))
+        defer { ld_audio_destroy(ring) }
+        let pcm = Array(repeating: Int16(24000), count: 512)
+        var out = [Int16](repeating: 0, count: 512)
+        XCTAssertEqual(ld_audio_push(ring, pcm, 512), 512)
+        for i in 0..<4 {
+            XCTAssertTrue(ld_audio_mix(ring, &out, 16))
+            for j in 0..<16 {
+                XCTAssertEqual(out[j], Int16(min(48, i * 16 + j + 1) * 500))
+            }
+        }
+        XCTAssertTrue(ld_audio_mix(ring, &out, 449))
+        XCTAssertEqual(out[448], 23500)
+        ld_audio_stop(ring)
+        XCTAssertFalse(ld_audio_mix(ring, &out, 16))
+        XCTAssertTrue(out.prefix(16).allSatisfy { $0 == 0 })
+        XCTAssertEqual(ld_audio_push(ring, pcm, 512), 512)
+        XCTAssertTrue(ld_audio_mix(ring, &out, 16))
+        XCTAssertEqual(out[0], 500)
+    }
+
     func testPacketArrivalBetweenHardwareSlices() throws {
         let ring = try XCTUnwrap(ld_audio_create(48000, 1))
         defer { ld_audio_destroy(ring) }

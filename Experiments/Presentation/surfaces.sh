@@ -16,6 +16,10 @@ exec Scripts/idle-gate.swift -- /bin/bash -euc '
     profile="$1"
     source="$2"
     visit() {
+        if pgrep -x "LumaDeck|PS5 Remote|chiaki|chiaki-ng" >/dev/null; then
+            echo "Playback client opened. Stopping display trials." >&2
+            exit 3
+        fi
         LUMADECK_LAB_SURFACE="$1" LUMADECK_LAB_ACTIVITY="$2" LUMADECK_LAB_BADGE=0 \
             .build/presentation/present bench Playback arrival "$source" "$profile"
     }

@@ -93,6 +93,29 @@ final class InputQueueTests: XCTestCase {
         XCTAssertEqual(sent.dropFirst(2).prefix(2).map(\.y1), [1079, 0])
     }
 
+    func testOverflowDropsContinuousMovementBeforeButtonAndContactEdges() {
+        var queue = InputQueue()
+        var input = PadState.neutral
+        input.buttons = 1
+        XCTAssertTrue(queue.enqueue(input))
+        input.buttons = 0
+        XCTAssertFalse(queue.enqueue(input))
+        input.touch0 = 0
+        for value in 1...255 {
+            input.x0 = UInt16(value)
+            input.r2 = UInt8(value)
+            XCTAssertFalse(queue.enqueue(input))
+        }
+        XCTAssertFalse(queue.enqueue(PadState.neutral))
+        let sent = drain(&queue)
+        XCTAssertEqual(sent.count, InputQueue.capacity)
+        XCTAssertEqual(sent.prefix(2).map(\.buttons), [1, 0])
+        XCTAssertEqual(sent.prefix(3).map(\.touch0), [-1, -1, 0])
+        XCTAssertEqual(sent.suffix(2).map(\.r2), [255, 0])
+        XCTAssertEqual(sent.suffix(2).map(\.touch0), [0, -1])
+        XCTAssertEqual(sent.dropLast().last?.x0, 255)
+    }
+
     func testOverflowRetainsMostRecentTransitionsAndFinalNeutral() {
         var queue = InputQueue()
         var input = PadState.neutral

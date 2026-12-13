@@ -59,11 +59,16 @@ bool hq_begin(const void *shader, size_t length, bool fixed_peak)
     return y && uv && result && !failed;
 }
 
-bool hq_frame(void *luma, size_t lumaPitch, void *chroma, size_t uvPitch, void *rgba)
+static bool upload(void *luma, size_t lumaPitch, void *chroma, size_t uvPitch)
 {
     pl_gpu gpu = vk->gpu;
     if (!pl_tex_upload(gpu, pl_tex_transfer_params(.tex = y, .row_pitch = lumaPitch, .ptr = luma)) ||
         !pl_tex_upload(gpu, pl_tex_transfer_params(.tex = uv, .row_pitch = uvPitch, .ptr = chroma))) return false;
+    return !failed;
+}
+
+static bool render(void)
+{
     struct pl_color_space color = pl_color_space_hdr10;
     // Both ends use identical mastering metadata, no panel-specific tone mapping.
     color.hdr = (struct pl_hdr_metadata){
@@ -88,10 +93,31 @@ bool hq_frame(void *luma, size_t lumaPitch, void *chroma, size_t uvPitch, void *
     params.num_hooks = 1;
     params.info_callback = pass;
     features = mapping = shuffle = deband = up = down = false;
-    if (!pl_render_image(renderer, &src, &dst, &params) ||
-        !pl_tex_download(gpu, pl_tex_transfer_params(.tex = result, .ptr = rgba))) return false;
+    if (!pl_render_image(renderer, &src, &dst, &params)) return false;
     first = false;
     return features && mapping && shuffle && deband && up && down && !failed;
+}
+
+bool hq_frame(void *luma, size_t lumaPitch, void *chroma, size_t uvPitch, void *rgba)
+{
+    return upload(luma, lumaPitch, chroma, uvPitch) && render() &&
+        pl_tex_download(vk->gpu, pl_tex_transfer_params(.tex = result, .ptr = rgba)) && !failed;
+}
+
+// Separate the CPU-backed Vulkan upload from the render-to-finish interval.
+// Neither of these entry points reads back the output.
+bool hq_stage(void *luma, size_t lumaPitch, void *chroma, size_t uvPitch)
+{
+    if (!upload(luma, lumaPitch, chroma, uvPitch)) return false;
+    pl_gpu_finish(vk->gpu);
+    return !failed && !pl_gpu_is_failed(vk->gpu);
+}
+
+bool hq_render_ready(void)
+{
+    if (!render()) return false;
+    pl_gpu_finish(vk->gpu);
+    return !failed && !pl_gpu_is_failed(vk->gpu);
 }
 
 void hq_end(void)

@@ -1,5 +1,6 @@
 import Foundation
 import VideoToolbox
+import QuartzCore
 
 /// A standalone profile can arrive before the last picture using the old
 /// configuration. Stage it until a random-access picture activates it.
@@ -54,7 +55,7 @@ final class VideoDecoder {
     }
 
     @discardableResult
-    func push(_ bytes: UnsafeRawBufferPointer, arrival: Double) -> Bool {
+    func push(_ bytes: UnsafeRawBufferPointer, arrival: Double, onAdmissionWait: ((Double) -> Void)? = nil) -> Bool {
         guard !stopped else { return false }
         let sequence = nextSequence
         let event: @Sendable (FrameEvent) -> Void = { [measure, generation] in
@@ -98,11 +99,16 @@ final class VideoDecoder {
 
             // Backpressure only if VT falls behind. Dropping a compressed P
             // frame here would invalidate later pictures which depend on it.
-            guard capacity.wait(timeout: .now() + .milliseconds(250)) == .success else {
-                stopped = true
-                event(.failed)
-                failure("Hardware decoder stalled.")
-                return false
+            if capacity.wait(timeout: .now()) == .timedOut {
+                let start = CACurrentMediaTime()
+                let admitted = capacity.wait(timeout: .now() + .milliseconds(250))
+                onAdmissionWait?(CACurrentMediaTime() - start)
+                guard admitted == .success else {
+                    stopped = true
+                    event(.failed)
+                    failure("Hardware decoder stalled.")
+                    return false
+                }
             }
             let status = VTDecompressionSessionDecodeFrame(active.session, sampleBuffer: sample,
                 flags: ._EnableAsynchronousDecompression, infoFlagsOut: nil) {

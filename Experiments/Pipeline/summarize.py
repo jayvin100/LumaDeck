@@ -28,7 +28,12 @@ def load(path):
                         raise ValueError(f"Bad samples for {trial} {key}")
                 runs[trial].append(block)
                 trial = None
-    if any(name.endswith((" Packed", " Hybrid", " Directional")) for name in runs):
+    if "fixture Strips" in runs:
+        methods, clips = ("Advanced", "Strips"), {"fixture", "motion"}
+    elif "fixture cooperative-base" in runs:
+        clips = {"fixture", "motion"}
+        methods = ("cooperative-base", "cooperative-selective" if "fixture cooperative-selective" in runs else "cooperative")
+    elif any(name.endswith((" Packed", " Hybrid", " Directional")) for name in runs):
         methods = ("Advanced", "Playback", "Packed", "Hybrid", "Directional")
         clips = {name.split()[0] for name in runs}
         if len(clips) != 1 or not clips <= {"fixture", "motion", "reference"}:

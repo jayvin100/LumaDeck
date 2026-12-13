@@ -65,8 +65,17 @@ final class Delivery: @unchecked Sendable {
                 guard slots[i].shown == 0, at.isFinite, at > arrival else { stop("Invalid presentation") }
                 slots[i].shown = at
             case .rejected: slots[i].rejected = true
-            case .failed, .reused: stop("Unexpected frame event")
+            case .failed, .reused, .cancelled: stop("Unexpected frame event")
             }
+        }
+    }
+
+    func completedHandoff(after sequence: Int) -> Bool {
+        lock.withLock {
+            guard slots.indices.contains(sequence), slots[sequence - 1].replaced,
+                  slots[sequence - 1].waitMS >= 35,
+                  let next = slots[sequence...].first(where: { $0.submitted }) else { return false }
+            return next.waitMS == 0 && next.gpu > 0 && next.shown > 0
         }
     }
 
@@ -95,12 +104,13 @@ final class Delivery: @unchecked Sendable {
             }
             add(.submitted)
             guard test.report() == nil else { stop("Accepted incomplete callbacks") }
-            add(.completed(gpuMS: 5, waitMS: 2, gpuEnd: t + 0.006))
+            add(.completed(gpuMS: 5, waitMS: index == 4 ? 0 : 2, gpuEnd: t + 0.006))
             if index == 3 { add(.skipped) }
             else { add(.presented(at: t + 0.01)) }
         }
         guard let s = test.report(), s.due == 5, s.presented == 2, s.gpuMS.count == 3,
-              s.drawableWaitMS.count == 3, s.drawableWaitMS.mean == 2, s.gpuEndToDisplayMS.count == 2,
+              s.drawableWaitMS.count == 3, abs((s.drawableWaitMS.mean ?? 0) - 4.0 / 3) < 1e-9,
+              s.gpuEndToDisplayMS.count == 2,
               s.replacedDrawableWaitMS.count == 1, s.replacedDrawableWaitMS.mean == 17,
               s.displayGrid120Hz.count == 1, s.displayGrid120Hz.over26ms == 1,
               s.postGPUGrid120Hz.offGrid == 2, s.postGPUGrid120Hz.count == s.gpuEndToDisplayMS.count,
@@ -163,7 +173,7 @@ final class Delivery: @unchecked Sendable {
                 lastInput = f.arrival
                 if f.replaced { replacementWaits.add(f.waitMS) }
                 if f.submitted {
-                    waits.add(f.waitMS)
+                    waits.add(f.waitMS, includeZero: true)
                     gpu.add(f.gpu)
                 }
                 if f.discardedGPU > 0 { discarded.add(f.discardedGPU) }

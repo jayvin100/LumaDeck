@@ -10,7 +10,7 @@ func stop(_ message: String) -> Never {
     exit(1)
 }
 
-// Untimed, one outstanding frame. Both arms consume the very same buffer.
+// One outstanding frame. Both arms consume the very same buffer.
 // Neither path opens a window, starts a session or reads a saved registration.
 final class PairingLab: @unchecked Sendable {
     let native, hq: Truth
@@ -58,7 +58,7 @@ final class PairingLab: @unchecked Sendable {
         else { stop("HQ failed or required FSRCNNX passes absent") }
     }
 
-    func compare(_ frame: VideoFrame) throws {
+    func validate(_ frame: VideoFrame) throws -> VideoColor {
         let b = frame.buffer
         let color = try VideoColor(frame)
         guard CVPixelBufferGetPixelFormatType(b) == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
@@ -71,6 +71,12 @@ final class PairingLab: @unchecked Sendable {
               color.uniforms.sampling.x == 0.5 / 1920, color.uniforms.sampling.y == 0 else {
             stop("Expected left-sited Main10 HDR reference")
         }
+        return color
+    }
+
+    func compare(_ frame: VideoFrame) throws {
+        let color = try validate(frame)
+        let b = frame.buffer
         renderHQ(b)
         guard let command = queue.makeCommandBuffer(), let blit = command.makeBlitCommandEncoder()
         else { stop("Cannot stage reference") }
@@ -95,13 +101,23 @@ final class PairingLab: @unchecked Sendable {
     func run() throws {
         let flags = Array(CommandLine.arguments.dropFirst())
         let fixed = flags == ["--fixed-peak"]
-        guard flags.isEmpty || fixed else { stop("Expected no arguments or --fixed-peak") }
-        let source = try Replay(url: URL(fileURLWithPath: ".build/reference.hevc"))
+        let paired = flags.count == 2 && ["--check-cost", "--cost"].contains(flags[0]) &&
+                     ["fixture", "motion", "reference"].contains(flags[1])
+        let timed = flags.first == "--cost"
+        guard flags.isEmpty || fixed || paired else { stop("Unknown parity arguments") }
+        guard !timed || ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1"
+        else { stop("Use the idle gate") }
+        let clip = paired ? flags[1] : "reference"
+        let source = try Replay(url: URL(fileURLWithPath: ".build/\(clip).hevc"))
         let shader = try Data(contentsOf: URL(fileURLWithPath: "Experiments/Neural/Models/FSRCNNX_x2_16-0-4-1.glsl"))
         let digest = SHA256.hash(data: shader).map { String(format: "%02x", $0) }.joined()
         guard source.count == 120, digest == "d5a24a271e5d9a3f7f7a053b150c460a44c25b3cf7f770857d57cc3a2e1c9965",
               shader.withUnsafeBytes({ hq_begin($0.baseAddress, $0.count, fixed) }) else { stop("Invalid HQ setup") }
         defer { hq_end() }
+        if paired {
+            try compareCost(source, clip: clip, timed: timed)
+            return
+        }
         let decoder = VideoDecoder(generation: 1, measure: { event, _, _, _ in
             if case .rejected = event { stop("Rejected picture") }
             if case .failed = event { stop("Decode failed") }

@@ -59,7 +59,31 @@ if [[ "$(shasum -a 256 "$receiver" | cut -d' ' -f1)" = "$before" ]]; then
   test "$(shasum -a 256 "$temporary" | cut -d' ' -f1)" = "$after"
   mv "$temporary" "$receiver"
 fi
-test "$(shasum -a 256 "$receiver" | cut -d' ' -f1)" = "$after"
+# Build 11 extends the recovery-patched export. Hash the complete input
+# and output manifests, including relative paths. Patch a staging copy so
+# a failed hunk or digest check leaves the cached sources unchanged.
+feedback_files=(lib/include/chiaki/packetstats.h lib/src/{packetstats,audioreceiver,takion}.c)
+feedback_header=lib/src/takion_rcvbuf.h
+feedback_before=8ef9315249246dfbb51d8224cd6a8bcb1e76d9b0b35988ba3ef813a1a3045af7
+feedback_after=bd1022bd2a655d92e88f41627c3e60887d3c6574e0b0ec26d61d6bde00445529
+feedback_digest() {
+  local dir="$1"
+  shift
+  (cd "$dir" && shasum -a 256 "${feedback_files[@]}" "$@" | shasum -a 256 | cut -d' ' -f1)
+}
+if [[ ! -e "$src/$feedback_header" ]]; then
+  test "$(feedback_digest "$src")" = "$feedback_before"
+  stage="$(mktemp -d "$root/feedback.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  mkdir -p "$stage/lib/include/chiaki" "$stage/lib/src"
+  for path in "${feedback_files[@]}"; do cp "$src/$path" "$stage/$path"; done
+  patch -s -f -d "$stage" -p1 < Scripts/transport-feedback.patch
+  test "$(feedback_digest "$stage" "$feedback_header")" = "$feedback_after"
+  for path in "${feedback_files[@]}" "$feedback_header"; do mv "$stage/$path" "$src/$path"; done
+  rm -rf "$stage"
+  trap - EXIT
+fi
+test "$(feedback_digest "$src" "$feedback_header")" = "$feedback_after"
 if [[ ! -x "$root/python/bin/python3" ]]; then python3 -m venv "$root/python"; fi
 py="$root/python/bin/python3"
 if ! "$py" -c 'import google.protobuf; assert google.protobuf.__version__ == "5.29.6"' 2>/dev/null; then

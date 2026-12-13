@@ -50,11 +50,56 @@ final class MediaHealth: @unchecked Sendable {
     private var audioGapsOver25ms = 0
     private var concealments = 0, decoderMisses = 0
     private var pauses = MediaPauses()
-    var overlappingPauses: Int { lock.withLock { pauses.paired } }
     private var totalVideoBytes = 0
     private var bytes = 0
     private var intervalStart: Double?
     private var lostFrames = 0, recoveredFrames = 0, fecFailures = 0
+
+    // Only synchronous video work on the shared receive thread can delay
+    // the next PCM callback this way. VT completions run separately.
+    struct ReceiveWork: Encodable {
+        var callbacks = 0, over4ms = 0, overOneFrame = 0, admissionWaits = 0
+        var callbackMS = 0.0, admissionWaitMS = 0.0
+        var audioGapsHalfOccupied = 0
+
+        func since(_ old: ReceiveWork) -> ReceiveWork {
+            ReceiveWork(callbacks: callbacks - old.callbacks, over4ms: over4ms - old.over4ms,
+                        overOneFrame: overOneFrame - old.overOneFrame,
+                        admissionWaits: admissionWaits - old.admissionWaits,
+                        callbackMS: callbackMS - old.callbackMS, admissionWaitMS: admissionWaitMS - old.admissionWaitMS,
+                        audioGapsHalfOccupied: audioGapsHalfOccupied - old.audioGapsHalfOccupied)
+        }
+    }
+    private var work = ReceiveWork()
+    private var videoSinceAudio = 0.0
+    // Keep the subset of gaps and the denominator in the same section.
+    struct ReceiveSnapshot {
+        let work: ReceiveWork
+        let audioGaps, paired, concealed, missed: Int
+    }
+
+    var receiveSnapshot: ReceiveSnapshot {
+        lock.withLock {
+            ReceiveSnapshot(work: work, audioGaps: audioGapsOver25ms, paired: pauses.paired,
+                            concealed: concealments, missed: decoderMisses)
+        }
+    }
+
+    func videoHandled(start: Double, end: Double, admissionWait: Double) {
+        let elapsed = end - start
+        guard elapsed.isFinite, elapsed >= 0 else { return }
+        lock.withLock {
+            work.callbacks += 1
+            work.callbackMS += elapsed * 1_000
+            if elapsed > 0.004 { work.over4ms += 1 }
+            if elapsed > 1.0 / 60 { work.overOneFrame += 1 }
+            if admissionWait.isFinite && admissionWait > 0 {
+                work.admissionWaits += 1
+                work.admissionWaitMS += admissionWait * 1_000
+            }
+            if let lastAudio { videoSinceAudio += max(0, end - max(start, lastAudio)) }
+        }
+    }
 
     // Compressed video delivered by the library, including parameter sets.
     // This excludes audio, FEC, protocol headers and missing payloads.
@@ -100,7 +145,11 @@ final class MediaHealth: @unchecked Sendable {
 
     func audio(_ now: Double) {
         lock.withLock {
-            if let prior = lastAudio, now - prior > 0.025 { audioGapsOver25ms += 1 }
+            if let prior = lastAudio, now - prior > 0.025 {
+                audioGapsOver25ms += 1
+                if videoSinceAudio >= (now - prior) / 2 { work.audioGapsHalfOccupied += 1 }
+            }
+            videoSinceAudio = 0
             pauses.observe(video: false, at: now)
             lastAudio = now
             lastPacket = now

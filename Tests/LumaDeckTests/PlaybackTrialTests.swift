@@ -72,6 +72,35 @@ final class PlaybackTrialTests: XCTestCase {
         XCTAssertEqual(health.audioArrivalGaps, 1)
     }
 
+    func testPendingFrameSettlesAsCancelledAfterFreeze() throws {
+        let t = Telemetry()
+        _ = t.openSection { 10 }
+        t.record(.received, sequence: 1, arrival: 10.01, generation: 0)
+        t.record(.decoded, sequence: 1, arrival: 10.01, generation: 0)
+        _ = t.freezeRecording { 10.02 }
+        XCTAssertFalse(t.recordingSettled)
+        t.record(.cancelled, sequence: 1, arrival: 10.01, generation: 0)
+        XCTAssertTrue(t.recordingSettled)
+        let counts = try XCTUnwrap(t.closeSection()).counts
+        XCTAssertEqual(counts.cancelled, 1)
+        XCTAssertEqual(counts.replaced, 0)
+        XCTAssertEqual(counts.presented, 0)
+    }
+
+    func testHandoffCountsNoSecondDrawableWait() throws {
+        let telemetry = Telemetry()
+        telemetry.beginTrial { 20 }
+        telemetry.record(.replacedAfterWait(waitMS: 18), sequence: 1, arrival: 20, generation: 0)
+        telemetry.record(.completed(gpuMS: 6, waitMS: 0), sequence: 2, arrival: 20.015, generation: 0)
+        telemetry.record(.completed(gpuMS: 6, waitMS: 2), sequence: 3, arrival: 20.032, generation: 0)
+        let window = try XCTUnwrap(telemetry.finishTrial())
+        XCTAssertEqual(window.replacedDrawableWaitMS.mean, 18)
+        XCTAssertEqual(window.drawableWaitMS.count, 2)
+        XCTAssertEqual(window.drawableWaitMS.p50, 0)
+        XCTAssertEqual(window.drawableWaitMS.mean, 1)
+        XCTAssertEqual(window.drawableWaitMS.p95, 2)
+    }
+
     func testPresentationAndGPUCompletionMatchInEitherOrderAndNeverAcrossSlots() throws {
         let t = Telemetry()
         t.beginTrial { 10 }
@@ -166,6 +195,35 @@ final class PlaybackTrialTests: XCTestCase {
         XCTAssertEqual(health.audioIssues.concealments, 2)
         XCTAssertEqual(health.audioIssues.decoderMisses, 2)
         XCTAssertEqual(health.audioCallbacks, 0)
+    }
+
+    func testVideoWorkDuringAudioGapsUsesOnlyTheCurrentIntervalAndSection() throws {
+        let health = MediaHealth()
+        let decoder = VideoDecoder(generation: 1, measure: { _, _, _, _ in }, output: { _ in }, failure: { _ in })
+        let attempt = Attempt(id: 1, health: health, decoder: decoder) { _ in }
+        health.videoHandled(start: 9.9, end: 9.95, admissionWait: 0.01)
+        let trial = PlaybackTrial(now: 10, attempt: attempt)
+        health.audio(10)
+        health.videoHandled(start: 10.001, end: 10.022, admissionWait: 0.015)
+        health.audio(10.034)
+        health.audio(10.069) // No video work between these packets.
+        health.videoHandled(start: 10.070, end: 10.071, admissionWait: 0)
+        health.audio(10.078)
+        health.videoHandled(start: 10.080, end: 10.089, admissionWait: 0)
+        health.videoHandled(start: 10.090, end: 10.099, admissionWait: 0)
+        health.audio(10.108)
+        let t = Telemetry()
+        t.beginTrial { 10 }
+        let report = trial.report(now: 70, attempt: attempt, video: try XCTUnwrap(t.finishTrial()))
+        let work = try XCTUnwrap(report.receiveWork)
+        XCTAssertEqual(work.callbacks, 4)
+        XCTAssertEqual(work.over4ms, 3)
+        XCTAssertEqual(work.overOneFrame, 1)
+        XCTAssertEqual(work.admissionWaits, 1)
+        XCTAssertEqual(work.admissionWaitMS, 15, accuracy: 0.0001)
+        XCTAssertEqual(work.callbackMS, 40, accuracy: 0.0001)
+        XCTAssertEqual(work.audioGapsHalfOccupied, 2)
+        XCTAssertEqual(report.audioArrivalGapsOver25ms, 3)
     }
 
     func testFailedRepairsCountWithoutWaitingForAnotherVideoSample() throws {

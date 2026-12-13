@@ -1,7 +1,61 @@
+import CTransport
+import GameController
+import Synchronization
 import XCTest
 @testable import LumaDeck
 
 final class ControllerTests: XCTestCase {
+    func testDelayedCallbacksKeepShortPressAndReleaseInOrder() throws {
+        let controller = GCController.withExtendedGamepad()
+        let pad = try XCTUnwrap(controller.extendedGamepad)
+        let events = Mutex<[LDInput]>([])
+        let input = PadInput { event in events.withLock { $0.append(event) } }
+        controller.handlerQueue = input.queue
+        pad.buttonB.setValue(1)
+        input.observe(pad, buttons: PadInput.buttons(for: pad), motion: nil)
+
+        // Hold delivery until all controls have returned to rest. Re-reading
+        // the live profile in these callbacks would miss the whole sequence.
+        input.queue.suspend()
+        pad.buttonA.setValue(1)
+        pad.leftTrigger.setValue(0.5)
+        pad.buttonA.setValue(0)
+        pad.leftTrigger.setValue(0)
+        pad.dpad.setValueForXAxis(-1, yAxis: 0)
+        pad.dpad.setValueForXAxis(0, yAxis: 0)
+        pad.buttonB.setValue(0)
+        input.queue.resume()
+        let drained = DispatchSemaphore(value: 0)
+        input.queue.async { drained.signal() }
+        XCTAssertEqual(drained.wait(timeout: .now() + 2), .success)
+        let sent = events.withLock { $0 }
+        XCTAssertEqual(sent.map(\.buttons), [2, 3, 3, 2, 2, 18, 2, 0])
+        XCTAssertEqual(sent.map(\.l2), [0, 0, 128, 128, 0, 0, 0, 0])
+    }
+
+    func testRetiredAttachmentCannotOverwriteNeutralOrNextController() {
+        let events = Mutex<[LDInput]>([])
+        let send: @Sendable (LDInput) -> Void = { event in events.withLock { $0.append(event) } }
+        let first = PadInput(send: send)
+        first.update {
+            $0.button(1, pressed: true)
+            $0.trigger(right: true, value: 1)
+            $0.touch(secondary: false, x: 1, y: 1)
+        }
+        first.queue.suspend()
+        first.queue.async { first.update { $0.button(0, pressed: true) } }
+        first.finish()
+        first.finish()
+        let second = PadInput(send: send)
+        second.update { $0.button(2, pressed: true) }
+        first.queue.resume()
+        first.queue.sync {}
+        let sent = events.withLock { $0 }
+        XCTAssertEqual(sent.map(\.buttons), [2, 0, 4])
+        XCTAssertEqual(sent.map(\.r2), [255, 0, 0])
+        XCTAssertEqual(sent.map(\.touch0), [0, -1, -1])
+    }
+
     func testIdleReleasesInputsWithNeutralOrientation() {
         let idle = PadState.neutral
         XCTAssertEqual(idle.buttons, 0)

@@ -247,8 +247,8 @@ do {
     }
     let compareRGB = args[3] == "appearance"
     let timed = args[3] == "bench"
-    let exact = args[3] == "exact" && mode == .playback
-    let accuracy = args[3] == "accuracy" && (mode == .playback || mode == .advanced)
+    let exact = args[3] == "exact" && (mode == .playback || candidate == .strips)
+    let accuracy = args[3] == "accuracy" && (mode == .playback || mode == .advanced || candidate == .strips)
     guard args[3] == "verify" || score || exact || accuracy || compareRGB || (timed && ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1")
     else { stop("Use the idle gate") }
     let trial = try Trial(mode: mode, comparePixels: exact, accuracy: accuracy, metalFX: fx, filter: filter, compareRGB: compareRGB,

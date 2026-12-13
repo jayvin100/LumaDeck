@@ -26,10 +26,29 @@ final class RenderTests: XCTestCase {
         XCTAssertNil(box.take())
         XCTAssertFalse(box.offer(frame(2)))
         XCTAssertTrue(box.offer(frame(3)))
-        box.reset(generation: 1)
+        XCTAssertEqual(box.reset(generation: 1)?.sequence, 3)
         XCTAssertNil(box.take())
         XCTAssertFalse(box.offer(frame(4)))
         XCTAssertTrue(box.offer(frame(0, 1)))
+    }
+
+    func testDrawableHandoffRequiresAnUnchangedPendingFrame() throws {
+        let image = try fixture().buffer
+        var box = RenderMailbox()
+        func frame(_ sequence: UInt64, _ generation: UInt64 = 0) -> VideoFrame {
+            VideoFrame(buffer: image, sequence: sequence, arrival: 0, generation: generation)
+        }
+        let waiting = frame(1)
+        XCTAssertTrue(box.offer(waiting))
+        XCTAssertTrue(box.offer(frame(2)))
+        XCTAssertNil(box.takeIfCurrent(waiting))
+        XCTAssertEqual(box.takeIfCurrent(frame(2))?.sequence, 2)
+        XCTAssertNil(box.takeIfCurrent(frame(2)))
+        XCTAssertFalse(box.offer(frame(2)))
+        box.reset(generation: 1)
+        XCTAssertTrue(box.offer(frame(1, 1)))
+        XCTAssertNil(box.takeIfCurrent(waiting))
+        XCTAssertEqual(box.take()?.generation, 1)
     }
 
     func testAspectFitLetterboxAndPillarbox() {

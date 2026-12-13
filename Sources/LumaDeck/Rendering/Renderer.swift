@@ -10,10 +10,13 @@ struct RenderMailbox {
     private(set) var pending: VideoFrame?
     private var newest: UInt64?
 
-    mutating func reset(generation: UInt64) {
+    @discardableResult
+    mutating func reset(generation: UInt64) -> VideoFrame? {
+        let retired = pending
         self.generation = generation
         pending = nil
         newest = nil
+        return retired
     }
 
     mutating func offer(_ frame: VideoFrame) -> Bool {
@@ -21,6 +24,13 @@ struct RenderMailbox {
         newest = frame.sequence
         pending = frame
         return true
+    }
+
+    /// Color metadata is inspected outside the lock. Do not consume a
+    /// different frame if a reset or another offer won the race.
+    mutating func takeIfCurrent(_ candidate: VideoFrame) -> VideoFrame? {
+        guard generation == candidate.generation, pending?.sequence == candidate.sequence else { return nil }
+        return take()
     }
 
     mutating func take() -> VideoFrame? {
@@ -81,15 +91,17 @@ struct VideoCompositor {
                 into target: MTLTexture, command: MTLCommandBuffer) throws {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
-        pass.colorAttachments[0].loadAction = .clear
+        let viewport = Self.viewport(width: luma.width, height: luma.height,
+                                     targetWidth: target.width, targetHeight: target.height)
+        // Preserve the black bars whenever any pixel lies outside the viewport.
+        let fillsTarget = viewport.width == Double(target.width) && viewport.height == Double(target.height)
+        pass.colorAttachments[0].loadAction = fillsTarget ? .dontCare : .clear
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else {
             throw RenderError("Could not create a video render pass.")
         }
         encoder.setRenderPipelineState(pipeline)
-        let viewport = Self.viewport(width: luma.width, height: luma.height,
-                                     targetWidth: target.width, targetHeight: target.height)
         encoder.setViewport(viewport)
         encoder.setScissorRect(MTLScissorRect(x: Int(viewport.originX), y: Int(viewport.originY),
                                               width: Int(viewport.width), height: Int(viewport.height)))
@@ -129,6 +141,7 @@ final class Renderer: @unchecked Sendable {
     var labPresentationTime: ((UInt64) -> CFTimeInterval)?
     var labSplit = false
     var labKeepFresh = false
+    var labHoldDrawableAt: UInt64?
     var labMinimumDuration: CFTimeInterval?
     var labDiscardedGPU: ((UInt64, Double) -> Void)?
     #endif
@@ -151,12 +164,14 @@ final class Renderer: @unchecked Sendable {
         layer.device = device
         layer.pixelFormat = .rgba16Float
         layer.framebufferOnly = true
+        layer.isOpaque = true
         layer.displaySyncEnabled = true
         layer.allowsNextDrawableTimeout = true
     }
 
     func reset(generation: UInt64) {
-        lock.withLock { mailbox.reset(generation: generation) }
+        let retired = lock.withLock { mailbox.reset(generation: generation) }
+        if let retired { measure(.cancelled, retired.sequence, retired.arrival, retired.generation) }
         // A previous GPU submission still owns its slot until completion.
     }
 
@@ -211,6 +226,7 @@ final class Renderer: @unchecked Sendable {
     func offer(_ frame: VideoFrame) {
         let discarded: (FrameEvent, VideoFrame)? = lock.withLock {
             let displaced = mailbox.pending
+            guard frame.generation == mailbox.generation else { return (.cancelled, frame) }
             guard mailbox.offer(frame) else { return (.rejected, frame) }
             scheduleLocked()
             return displaced.map { (.replaced, $0) }
@@ -249,13 +265,20 @@ final class Renderer: @unchecked Sendable {
     private func drawNext() {
         let (pending, mode) = lock.withLock { (mailbox.take(), quality) }
         guard let frame = pending else { finished(); return }
+        draw(frame, mode: mode, acquired: nil)
+    }
+
+    /// A newly acquired target may be handed off once before encoding. This
+    /// keeps one slot in flight and guarantees progress under continuous load.
+    private func draw(_ frame: VideoFrame, mode: Quality, acquired: CAMetalDrawable?) {
         let sequence = frame.sequence, arrival = frame.arrival, generation = frame.generation
         let event: @Sendable (FrameEvent) -> Void = { [measure] value in
             measure(value, sequence, arrival, generation)
         }
         let current = { self.lock.withLock { self.mailbox.generation == generation && self.quality == mode } }
         var submitted = false
-        defer { if !submitted { finished() } }
+        var transferred = false
+        defer { if !submitted && !transferred { finished() } }
 
         do {
             guard mode != failedQuality else { event(.failed); return }
@@ -278,7 +301,7 @@ final class Renderer: @unchecked Sendable {
                 #endif
                 return try model?.encode(planes.luma, into: reconstruction) ?? planes.luma
             }
-            guard current() else { event(.rejected); return }
+            guard current() else { event(.cancelled); return }
             #if LUMADECK_LAB
             let command: MTLCommandBuffer
             let early: MTLTexture?
@@ -309,17 +332,36 @@ final class Renderer: @unchecked Sendable {
             let command = reconstruction
             #endif
             let waitStart = CACurrentMediaTime()
-            guard let drawable = layer.nextDrawable() else { event(.failed); return }
-            let waitMS = (CACurrentMediaTime() - waitStart) * 1000
+            guard let drawable = acquired ?? layer.nextDrawable() else { event(.failed); return }
+            #if LUMADECK_LAB
+            if labHoldDrawableAt == sequence && acquired == nil { Thread.sleep(forTimeInterval: 0.04) }
+            #endif
+            let waitMS = acquired == nil ? (CACurrentMediaTime() - waitStart) * 1000 : 0
             // Display waits sometimes outlast an entire source period. If a
             // newer frame arrived while blocked, let it take this slot instead.
-            guard current() else { event(.rejected); return }
+            guard current() else { event(.cancelled); return }
             #if LUMADECK_LAB
             let preserve = labKeepFresh && CACurrentMediaTime() - arrival < 1.0 / 120
             #else
             let preserve = false
             #endif
-            if !preserve, !skippedAfterWait, lock.withLock({ mailbox.pending != nil }) {
+            if acquired == nil, !preserve, !skippedAfterWait,
+               let candidate = lock.withLock({ mailbox.pending }) {
+                #if LUMADECK_LAB
+                let canTransfer = completion == nil
+                #else
+                let canTransfer = true
+                #endif
+                // The layer has already been configured. A different output
+                // needs its own drawable after the main-thread EDR change.
+                if canTransfer, (try? VideoColor(candidate).output) == color.output,
+                   let newer = lock.withLock({ quality == mode && mailbox.generation == generation
+                       ? mailbox.takeIfCurrent(candidate) : nil }) {
+                    event(.replacedAfterWait(waitMS: waitMS))
+                    transferred = true
+                    draw(newer, mode: mode, acquired: drawable)
+                    return
+                }
                 skippedAfterWait = true
                 #if LUMADECK_LAB
                 if let completion {
@@ -341,7 +383,7 @@ final class Renderer: @unchecked Sendable {
             #endif
             try compositor.encode(luma: y, chroma: planes.chroma, uniforms: color.uniforms,
                                   into: drawable.texture, command: command)
-            guard current() else { event(.rejected); return }
+            guard current() else { event(.cancelled); return }
 
             // Presentation can arrive independently of completion. Its handler must
             // not retain the decoder's surfaces or capture the drawable itself.

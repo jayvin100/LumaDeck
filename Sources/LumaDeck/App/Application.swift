@@ -49,10 +49,7 @@ final class Application: NSObject, NSApplicationDelegate {
     private var offline = false
     private var activity: NSObjectProtocol?
     private var loginTicket = 0
-    private lazy var controller = Gamepad(
-        send: { [weak self] in self?.attempt?.input($0) },
-        status: { [weak self] in self?.shell.setController($0) }
-    )
+    private lazy var controller = Gamepad(status: { [weak self] in self?.shell.setController($0) })
     private lazy var measure: Measure = { [telemetry] event, sequence, arrival, generation in
         telemetry.record(event, sequence: sequence, arrival: arrival, generation: generation)
     }
@@ -357,7 +354,10 @@ final class Application: NSObject, NSApplicationDelegate {
             if validation { wakeCheck.connected(id, at: now) }
             handle(.connected(id))
             if validation { Self.note("Connected with controller input disabled.") }
-            else { controller.start(); startRecording() }
+            else if let attempt {
+                controller.start { [weak attempt] in attempt?.input($0) }
+                startRecording()
+            }
             reconcileVideo()
         case .pin:
             if validation { Self.note("Console requires local PIN entry.") }

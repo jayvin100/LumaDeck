@@ -47,7 +47,7 @@ final class RumbleMotor {
         generation &+= 1
         let current = generation
         let interrupt: @Sendable () -> Void = { [weak self] in
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == current else { return }
                 self.shutdown()
             }
@@ -55,7 +55,7 @@ final class RumbleMotor {
         new.stoppedHandler = { _ in interrupt() }
         new.resetHandler = interrupt
         new.start { [weak self] error in
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 guard let self, let engine = self.engine, self.generation == current else { return }
                 guard error == nil else { self.shutdown(); return }
                 self.ready = true

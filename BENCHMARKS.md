@@ -477,3 +477,103 @@ The installed build includes the HDR header fix, bounded retry replenishment aft
 The release package passed signature checks and matched the installed executable. The installer verified the old and new signing requirements against both versions. All 93 tests passed with full-rate recorder simulation, as did 27 virtual audio minutes, the linked receiver histories and the 502 fixed-width lab cases.
 
 The installed binary ran the 120-picture synthetic fixture with `--smoke`. It decoded all 120, replaced one, submitted and completed 119, presented 117 and skipped two, with no failures or rejections. Five display intervals exceeded 25 ms with regular adjacent input. This cold windowed check establishes basic operation. Fullscreen cadence, real audio, ordinary Keychain access and any performance improvement still require live evidence.
+
+## Build 11 · offline comparisons
+
+The machine remained on the existing native arm64 stack. No real console, local registration, capture or audio output was involved in these experiments.
+
+### Mapping and color
+
+The [cooperative mapping test](Experiments/Cooperative/README.md) used four 18×10×16 half-precision tiles, one per 3×3 mapping dispatch. Each threadgroup uses 5,760 bytes of shared storage. Every one of 240 full-size reconstructed luma frames matched the selective implementation bit for bit on both the baseline and candidate dense checks. Against FP32 math with half feature maps on mixed input, worst frame RMSE was 0.000534 and peak difference was 0.007324. Fewer texture requests do not imply an equivalent reduction in GPU time or energy.
+
+The first idle preflight for the display experiment expired without a measurement. The separate dense comparison passed at ≥91% CPU idle and ≤5% GPU utilization with nominal thermal state, AC power and Low Power Mode off. For each clip, the existing and cooperative dense implementations ran in ABBA order. Each visit discarded 120 warmup frames and measured 360 paced frames through the complete offscreen GPU pass. Times below are nearest-rank percentiles of the raw GPU times in ms, pooled over 720 frames per row. Presentation, networking and input are excluded.
+
+| Input | Mapping | Visit p95 | p50 | p95 | p99 | Max |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Mixed | Direct dense | 9.321, 9.414 | 8.970 | 9.377 | 9.447 | 10.064 |
+| Mixed | Cooperative dense | 8.940, 9.003 | 8.597 | 8.981 | 9.081 | 9.239 |
+| Motion | Direct dense | 9.455, 9.435 | 9.032 | 9.448 | 9.493 | 9.588 |
+| Motion | Cooperative dense | 9.066, 9.067 | 8.649 | 9.067 | 9.128 | 9.167 |
+
+The p95 savings were 4.2% and 4.0%. The 2× target remains open. This first comparison measured dense dispatches only.
+
+The [composition experiment](Experiments/Composition/README.md) scored 120 frames and 118 consecutive within-shot pairs from the same hash-verified high-resolution reference used in the HQ comparison. Errors are in 10-bit PQ code units. Smaller values are better. These runs excluded timing.
+
+| Final sampling | RGB | Edge | HUD | Highlights | Temporal | HUD temporal |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Playback | 22.302 | 59.576 | 69.895 | 16.091 | 22.527 | 1.479 |
+| Cubic chroma | 22.288 | 59.514 | 69.821 | 15.809 | 22.527 | 1.502 |
+| Lanczos-2 luma | 22.490 | 60.081 | 70.921 | 15.499 | 22.299 | 1.518 |
+| Both | 22.474 | 60.013 | 70.841 | 15.190 | 22.298 | 1.541 |
+| Guided chroma | 22.238 | 59.438 | 69.588 | 15.763 | 22.470 | 1.479 |
+
+Combining both filters lowered highlight error by 5.6% while raising HUD error and HUD temporal error. Guidance lowered RGB error by 0.29% and highlight error by 2.0%, with a small increase in HUD temporal error from 1.47873 to 1.47913. Keep each candidate in the lab. Test independently generated scenes, gradients, moving text and highlight integrity before drawing a perceptual conclusion.
+
+### Audio, feedback and teardown
+
+The receiver now matches all 502 fixed-width packet histories. The duplicate example reports 20 received and zero lost. A real gap with a duplicate reports 19 and one. Ten two-source packets produce ten receipts and zero lost. The combined case with 800 video packets and duplicate audio has zero inferred loss. Boundary tests include wrap, reordering, redundant copies, changing widths and a repeated start with a different width. An initial implementation reported one false loss on starts 40, 40, 42 with widths 1, 2, 1. The regression now sees two distinct starts and no inferred gap. A concurrent test retained totals across resets with 100,000 duplicated audio starts and 100,000 video groups. An unbound UDP socket accepted 2,097,152 bytes from a starting size of 786,896 bytes. The harness also simulated denial and failed readback. This does not establish a live buffer size or packet loss rate.
+
+The mixer carries the full 1 ms ramp through a short padded tail. In the constant ±24,000 stereo example at 48 kHz, the largest transition step across a one-frame tail fell from 24,000 to 500 sample units. The new regression covers short tails and restart. PCM between discontinuities, the prefill threshold and the starvation recovery duration are unchanged.
+
+The [clock experiment](Experiments/Audio/clock.c) tested a fixed target and a learned queue target on the actual C ring. Across 36 virtual ten-minute schedules at ±100 ppm, without a forced stall, the learned target reduced underruns from 203 to 27 and discarded frames from 111,072 to 1,568. With one 60 ms stall, underruns fell from 256 to 94. Matched clocks at the initial jitter settings had zero corrections. Higher jitter caused 1,958 unnecessary adjustments at matched clocks without a stall and 1,666 with the 250 ms stall. Do not introduce continuous resampling into playback on this evidence.
+
+### Selective playback and matched costs
+
+Two more display preflights expired under load without starting a measurement. The next combined series passed preflight at CPU idle ≥93%, GPU utilization ≤9%, nominal thermal state, AC and Low Power Mode off. It used one advisory lock, no builds and serial visits. The playback trial used the normal selective renderer and its cooperative variant. Both keep the full network. The modified selective kernels matched the direct dense reference bit for bit on all 360 pictures across mixed, motion and the high-resolution reference clip.
+
+| Input | Selective mapping | GPU p50 | GPU p95 | GPU p99 | Max | Host wait p95 | Host waits over 16.67 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mixed | Current | 6.599 | 9.725 | 14.121 | 17.690 | 12.611 | 10 |
+| Mixed | Cooperative | 6.688 | 9.952 | 13.028 | 18.121 | 13.273 | 8 |
+| Motion | Current | 9.237 | 9.793 | 9.859 | 9.987 | 14.436 | 6 |
+| Motion | Cooperative | 8.988 | 9.557 | 9.617 | 9.726 | 14.295 | 1 |
+
+Each row pools 720 measured images in the same ABBA design as the dense experiment. Host wait includes decode through the offscreen wait return. These counts do not identify missed presentations. GPU p95 on motion fell 2.4%, while mixed p95 rose 2.3%. Keep the current playback kernel. The separate dense and selective series used different idle windows. Compare only within each series.
+
+### HQ and native render cost
+
+After a ten-second cooldown, [paired cost](Experiments/Parity/README.md#isolated-render-cost) measured the existing native selective path and the original pinned FSRCNNX-16 shader through libplacebo 7.387.0 HQ on MoltenVK with peak detection. Input planes were ready on both sides. Each pair consumed the same hardware-decoded P010 frame. Timing started after Vulkan upload completion and native texture mapping and ended at the respective GPU wait return. Both produced 3024×1701 targets. No readback, file IO or pixel scoring during a timed call. The original renders PQ, the native path extended-linear RGB. The comparison includes encoder setup, API overhead, shader work and completion waits. It omits transport, decode, input staging, presentation, and the rest of the original application.
+
+Each visit discarded 120 warmup pairs and timed 480 unpaced pairs. Execution order alternated each frame and reversed at the start of each new loop relative to the preceding loop. The ratio divides HQ p95 by native p95. The last two columns use 240 samples each with the indicated renderer running first.
+
+| Visit | Native p95 ms | HQ p95 ms | Ratio | Native first | HQ first |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HDR reference 1 | 10.135 | 20.387 | 2.012× | 1.949× | 2.108× |
+| Motion 1 | 9.932 | 19.758 | 1.989× | 1.922× | 2.104× |
+| Motion 2 | 9.875 | 19.673 | 1.992× | 1.928× | 2.095× |
+| HDR reference 2 | 9.749 | 19.723 | 2.023× | 1.981× | 2.117× |
+
+Approximately 2× describes this measured render boundary. The motion visits and the native-first subsets miss a strict 2× threshold. No whole-client, controller, thermal or display speedup follows. The numerical reference replay separately reproduced 22.302 versus 28.192 RGB RMSE and 22.527 versus 26.025 temporal RMSE for native and default HQ respectively. The prior fixed-peak reference did better on highlights. No perceptual verdict follows from this one synthetic scene.
+
+The combined series ended after a further 15-second cooldown when the first passive window failed its visibility or size check. No presentation samples from that series were used.
+
+### Fullscreen delivery
+
+The first foreground activation failed the visibility check during the transition. A later back-to-back launch also failed to enter its Space. The lab now waits for key-window activation, visibility and completed entry, exits the Space before quitting and waits for initial visibility in the passive window. Occlusion, deactivation of the active lab or resizing during playback still invalidates a visit. Both windows passed untimed checks. A separate, verification-only 40 ms injected hold on an acquired drawable forced a replacement. A newer frame completed and displayed on that target with zero additional wait. The split two-drawable stress check also passed callback accounting. These checks do not rank schedules.
+
+The [surface comparison](Experiments/Presentation/surfaces.sh) on the scrolling clip passed a new preflight at CPU idle ≥94%, GPU utilization ≤8%, nominal thermal state, AC and Low Power Mode off. The eight immediate playback visits reversed order halfway through. Each had 120 warmup pictures and 2,160 measured sources at 60,000/1,001 Hz. All 17,280 due pictures displayed with matched GPU completions, no rejects, skips or replacements and a 0.125 ms upper bin for p95 drawable wait in every visit. The largest deviation from the requested input pattern was 2.005 ms. The active image was 3024×1701 on both surfaces. Drawable heights were 1898 in fullscreen and 1964 in the passive window.
+
+| Order | Window | Activity | Within 25 ms | Arrival p50 / p95 | GPU p95 | GPU end to display p95 | Interval RMS | Above 26 ms |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Passive | Critical | 0 | 34.250 / 38.375 | 11.000 | 24.375 | 2.013 | 0 |
+| 2 | Fullscreen | Playback | 2,112 | 21.250 / 25.000 | 10.875 | 10.875 | 2.966 | 1 |
+| 3 | Fullscreen | Critical | 1,849 | 22.125 / 26.500 | 11.125 | 11.875 | 3.855 | 0 |
+| 4 | Passive | Playback | 2,034 | 21.625 / 25.375 | 9.375 | 12.375 | 3.538 | 2 |
+| 5 | Passive | Playback | 2,052 | 21.250 / 25.000 | 9.875 | 12.000 | 3.390 | 1 |
+| 6 | Fullscreen | Critical | 2,098 | 21.375 / 25.000 | 9.375 | 11.000 | 3.089 | 0 |
+| 7 | Fullscreen | Playback | 1,711 | 22.375 / 26.750 | 11.000 | 12.125 | 4.302 | 1 |
+| 8 | Passive | Critical | 1,914 | 21.875 / 26.250 | 10.000 | 12.875 | 3.745 | 3 |
+
+All times are in ms. Interval RMS uses a 16.6833 ms period. Arrival starts at the compressed video callback and ends at actual presentation. The fullscreen runs with playback activity delivered 3,823 of 4,320 within 25 ms (88.5%). Both visits missed 99%. Of 2,159 intervals per visit, 902 and 1,966 respectively were more than 0.5 ms from the ideal 120 Hz grid. A fixed refresh grid is a poor assumption for these samples.
+
+The first passive result resembles the older lab. The last visit to that same configuration gave 1,914 within 25 ms. Fullscreen visits with the two activity settings also changed rank. The experiment cannot isolate the effect of activating fullscreen, prove direct scanout or justify enabling latency-critical activity throughout playback. Keep immediate submission. Measure the display mode separately and repeat over varied arrival phases. The lab excludes the console, Wi-Fi, controller, sound and automatic archive.
+
+### Build 11 release checks
+
+The full offline suite passed with 102 XCTest cases, including a six-hour accelerated recorder exercise. The linked 32 receiver cases, 502 fixed-width histories and boundary and concurrency checks passed. The native model, Core ML, reuse, HDR10, VideoToolbox, presentation accounting and packaging checks passed. The app still contains only the full 16-channel model, its changes shader and the video compositor.
+
+The packaged and installed cold offline replays each received and decoded 120 Main10 pictures, submitted and completed 119, displayed 118, replaced one after a wait and skipped one. No errors, rejected pictures or cancellations. These short passive launches include startup and are separate from warmed-up fullscreen measurement. The signed installed executable matched the package, the installer checked compatibility with the previous signature and the installed version was 11. No live launch or console command was used. Validate the saved pairing experience on a coordinated normal launch.
+
+### Strip storage experiment
+
+[Strip rendering](Experiments/Strips/README.md) matched every reconstructed luma bit on the mixed, motion and reference clips, 360 images in total. With fixed 64-row output regions and a five-row halo on either side, nominal storage for the three feature maps falls from 189.84 MiB to 13.01 MiB. The first five layers process 1,258 rows per picture, up 16.5%, and the command encodes 102 dispatches. Two further preflights timed out under load. Neither launched a timed strip run. No measured speed, heat or energy benefit is established. Keep the experiment outside the application.

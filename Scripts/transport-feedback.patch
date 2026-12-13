@@ -1,0 +1,172 @@
+--- a/lib/include/chiaki/packetstats.h
++++ b/lib/include/chiaki/packetstats.h
+@@ -21,4 +21,8 @@
+-	// For sequential packets, i.e. where packets are identified by a sequence number
+-	ChiakiSeqNum16 seq_min; // sequence number that was max at the last reset
+-	ChiakiSeqNum16 seq_max; // currently maximal sequence number
+-	uint64_t seq_received; // total received packets since the last reset
++	// LumaDeck 2026-12-13: audio is numbered in source frames, reported in datagrams.
++	ChiakiSeqNum16 seq_max; // newest datagram's first source frame
++	uint8_t seq_width; // newest source count, zero before the first packet
++	bool seq_closed; // at least one nonempty report has closed
++	bool seq_ambiguous; // different widths or an inconsistent stride
++	uint64_t seq_seen; // bit n = start n source frames behind seq_max
++	uint64_t seq_span; // source-frame distance advanced this report
++	uint64_t seq_received; // unique datagrams this report
+@@ -31,0 +36 @@
++CHIAKI_EXPORT void chiaki_packet_stats_push_audio(ChiakiPacketStats *stats, ChiakiSeqNum16 first, uint8_t sources);
+--- a/lib/src/packetstats.c
++++ b/lib/src/packetstats.c
+@@ -16 +15,0 @@
+-	stats->seq_min = 0;
+@@ -17,0 +17,5 @@
++	stats->seq_width = 0;
++	stats->seq_closed = false;
++	stats->seq_ambiguous = false;
++	stats->seq_seen = 0;
++	stats->seq_span = 0;
+@@ -32 +36,6 @@
+-	stats->seq_min = stats->seq_max;
++	// Retain the last start and width across empty reports. Already reported
++	// losses cannot be retracted by a late packet in the next report.
++	stats->seq_closed = stats->seq_width != 0;
++	stats->seq_ambiguous = false;
++	stats->seq_seen = 0;
++	stats->seq_span = 0;
+@@ -52,0 +62,41 @@
++	chiaki_packet_stats_push_audio(stats, seq_num, 1);
++}
++
++// LumaDeck 2026-12-13: serialize with the 200 ms snapshot/reset. A 64-frame
++// history admits reordering within the open report. It slides on every advance,
++// so a delayed report can still count arbitrarily many in-order packets.
++CHIAKI_EXPORT void chiaki_packet_stats_push_audio(ChiakiPacketStats *stats, ChiakiSeqNum16 first, uint8_t sources)
++{
++	if(!sources)
++		return;
++	chiaki_mutex_lock(&stats->mutex);
++	unsigned age = 0;
++	if(!stats->seq_width)
++	{
++		// Startup can begin anywhere, including near wrap.
++		stats->seq_max = first;
++		stats->seq_width = sources;
++		stats->seq_span = sources;
++	}
++	else if(chiaki_seq_num_16_gt(first, stats->seq_max))
++	{
++		unsigned step = (uint16_t)(first - stats->seq_max);
++		stats->seq_seen = step < 64 ? stats->seq_seen << step : 0;
++		stats->seq_span += step;
++		stats->seq_ambiguous |= sources != stats->seq_width || step % sources != 0;
++		stats->seq_max = first;
++		stats->seq_width = sources;
++	}
++	else
++	{
++		age = (uint16_t)(stats->seq_max - first);
++		if(age >= 64 || (stats->seq_closed && age >= stats->seq_span))
++			goto done;
++		stats->seq_ambiguous |= sources != stats->seq_width || age % sources != 0;
++		if(stats->seq_seen & (UINT64_C(1) << age))
++			goto done;
++		// Before the first report an earlier start can extend the observed span.
++		if(!stats->seq_closed && stats->seq_span < age + sources)
++			stats->seq_span = age + sources;
++	}
++	stats->seq_seen |= UINT64_C(1) << age;
+@@ -54,2 +104,2 @@
+-	if(chiaki_seq_num_16_gt(seq_num, stats->seq_max))
+-		stats->seq_max = seq_num;
++done:
++	chiaki_mutex_unlock(&stats->mutex);
+@@ -62,2 +112 @@
+-	// gen
+-	*received = stats->gen_received;
++	*received = stats->gen_received + stats->seq_received;
+@@ -64,0 +114,8 @@
++	// A frame gap has no unique packet count when grouping varies. Keep
++	// video accounting and unique audio receipts, omit that loss estimate.
++	if(stats->seq_width && !stats->seq_ambiguous)
++	{
++		uint64_t expected = stats->seq_span / stats->seq_width;
++		if(expected > stats->seq_received)
++			*lost += expected - stats->seq_received;
++	}
+@@ -66,14 +122,0 @@
+-	//CHIAKI_LOGD(NULL, "gen received: %llu, lost: %llu",
+-	//		(unsigned long long)stats->gen_received,
+-	//		(unsigned long long)stats->gen_lost);
+-
+-	// seq
+-	uint64_t seq_diff = stats->seq_max - stats->seq_min; // overflow on purpose if max < min
+-	uint64_t seq_lost = stats->seq_received > seq_diff ? seq_diff : seq_diff - stats->seq_received;
+-	*received += stats->seq_received;
+-	*lost += seq_lost;
+-
+-	//CHIAKI_LOGD(NULL, "seq received: %llu, lost: %llu",
+-	//		(unsigned long long)stats->seq_received,
+-	//		(unsigned long long)seq_lost);
+-
+--- a/lib/src/audioreceiver.c
++++ b/lib/src/audioreceiver.c
+@@ -142 +142,2 @@
+-		chiaki_packet_stats_push_seq(audio_receiver->packet_stats, packet->frame_index);
++		// LumaDeck 2026-12-13: redundant copies are not new source frames.
++		chiaki_packet_stats_push_audio(audio_receiver->packet_stats, packet->frame_index, source_units_count);
+--- a/lib/src/takion.c
++++ b/lib/src/takion.c
+@@ -37,0 +38,3 @@
++
++// LumaDeck 2026-12-13: local UDP buffering is independent of the wire window.
++#include "takion_rcvbuf.h"
+@@ -264,2 +267 @@
+-		const int rcvbuf_val = takion->a_rwnd;
+-		int r = setsockopt(takion->sock, SOL_SOCKET, SO_RCVBUF, (const CHIAKI_SOCKET_BUF_TYPE)&rcvbuf_val, sizeof(rcvbuf_val));
++		int r = takion_set_receive_buffer(takion->sock, takion->a_rwnd);
+@@ -352,2 +354 @@
+-		const int rcvbuf_val = takion->a_rwnd;
+-		int r = setsockopt(takion->sock, SOL_SOCKET, SO_RCVBUF, (const CHIAKI_SOCKET_BUF_TYPE)&rcvbuf_val, sizeof(rcvbuf_val));
++		int r = takion_set_receive_buffer(takion->sock, takion->a_rwnd);
+--- /dev/null
++++ b/lib/src/takion_rcvbuf.h
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
++// LumaDeck 2026-12-13: leave the advertised Takion window unchanged.
++#ifndef CHIAKI_TAKION_RCVBUF_H
++#define CHIAKI_TAKION_RCVBUF_H
++
++#include <chiaki/sock.h>
++#ifndef _WIN32
++#include <sys/socket.h>
++#endif
++
++static inline int takion_set_receive_buffer(chiaki_socket_t sock, int minimum)
++{
++#ifdef __APPLE__
++	const int target = 2 * 1024 * 1024;
++	int original;
++	socklen_t len = sizeof(original);
++	if(getsockopt(sock, SOL_SOCKET, SO_RCVBUF, &original, &len) == 0 && len == sizeof(original))
++	{
++		if(original >= target)
++			return 0;
++		if(setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &target, sizeof(target)) == 0)
++		{
++			int actual;
++			len = sizeof(actual);
++			if(getsockopt(sock, SOL_SOCKET, SO_RCVBUF, &actual, &len) == 0
++					&& len == sizeof(actual) && actual >= minimum && actual >= original)
++				return 0;
++			// Unverified or too small. Restore at least the previous capacity.
++			if(original > minimum)
++				minimum = original;
++		}
++		else if(original >= minimum)
++			return 0;
++	}
++#endif
++	return setsockopt(sock, SOL_SOCKET, SO_RCVBUF, (const CHIAKI_SOCKET_BUF_TYPE)&minimum, sizeof(minimum));
++}
++
++#endif

@@ -28,3 +28,11 @@ The [offline audio experiment](Tests/LumaDeckTests/AudioTests.swift) simulates t
 ## Quality protocol
 
 Use the same source frames, transfer function, output size and display conditions. Match range, chroma siting and the reference-white scale before comparing crops. Blind the preset labels and randomize order. Include near-black ramps, highlight steps, HUD edges, fine fences, foliage, specular reflections, rapid pans and repeated motion. Note clipping, ringing, shimmering, ghosting and softness separately. Record rejected or ambiguous results as such. No private captures belong in Git.
+
+## Build 11 follow-up
+
+- [Cooperative loads](Experiments/Cooperative/README.md) preserve all 16 channels and change the four mapping kernels. [Strip processing](Experiments/Strips/README.md) reduces intermediate allocations and recomputes halos. Time each independently.
+- [Composition](Experiments/Composition/README.md) holds neural reconstruction fixed while testing clamped polyphase luma, cubic chroma and luma guidance. Compare all 120 originals, both pans and the static HUD.
+- [Matched render costs](Experiments/Parity/README.md#isolated-render-cost) exclude CPU texture uploads and output readbacks. The pixel scorer and cost runner both require the active HQ shader and filter passes.
+- [Fullscreen and passive visits](Experiments/Presentation/README.md#window-and-process-activity) hold source timing and rendering fixed and change window and activity policy independently. Require both repeats before selecting a presentation policy.
+- The [clock experiment](Experiments/Audio/clock.c) estimates a target queue depth from observations, then tests limited corrections against matched clocks, offsets and stalls. Keep the production audio callback separate.
