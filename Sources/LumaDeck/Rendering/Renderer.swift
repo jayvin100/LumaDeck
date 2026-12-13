@@ -232,6 +232,13 @@ final class Renderer: @unchecked Sendable {
     }
 
     #if LUMADECK_LAB
+    // Driver timestamps for consecutive command buffers can overlap.
+    // Count their union. A drawable wait between them is not GPU work.
+    static func coveredMS(_ aStart: Double, _ aEnd: Double, _ bStart: Double, _ bEnd: Double) -> Double {
+        let overlap = max(0, min(aEnd, bEnd) - max(aStart, bStart))
+        return 1000 * ((aEnd - aStart) + (bEnd - bStart) - overlap)
+    }
+
     private static func duration(_ command: MTLCommandBuffer) -> Double? {
         let start = command.gpuStartTime, end = command.gpuEndTime
         guard command.status == .completed, start > 0, end > start else { return nil }
@@ -301,7 +308,9 @@ final class Renderer: @unchecked Sendable {
             #else
             let command = reconstruction
             #endif
+            let waitStart = CACurrentMediaTime()
             guard let drawable = layer.nextDrawable() else { event(.failed); return }
+            let waitMS = (CACurrentMediaTime() - waitStart) * 1000
             // Display waits sometimes outlast an entire source period. If a
             // newer frame arrived while blocked, let it take this slot instead.
             guard current() else { event(.rejected); return }
@@ -349,9 +358,11 @@ final class Renderer: @unchecked Sendable {
                     completion.notify(queue: self.worker) {
                         defer { self.finished() }
                         withExtendedLifetime(planes) {
-                            guard let a = Self.duration(first), let b = Self.duration(completed)
+                            guard Self.duration(first) != nil, Self.duration(completed) != nil
                             else { event(.failed); return }
-                            event(.completed(gpuMS: a + b))
+                            event(.completed(gpuMS: Self.coveredMS(first.gpuStartTime, first.gpuEndTime,
+                                                                    completed.gpuStartTime, completed.gpuEndTime),
+                                             waitMS: waitMS, gpuEnd: completed.gpuEndTime))
                         }
                     }
                     return
@@ -361,7 +372,7 @@ final class Renderer: @unchecked Sendable {
                     if completed.status == .completed {
                         let start = completed.gpuStartTime, end = completed.gpuEndTime
                         let ms = start > 0 && end > start ? 1000 * (end - start) : 0
-                        event(.completed(gpuMS: ms))
+                        event(.completed(gpuMS: ms, waitMS: waitMS, gpuEnd: end))
                     } else {
                         event(.failed)
                         if let self, self.lock.withLock({ self.mailbox.generation == generation }) {

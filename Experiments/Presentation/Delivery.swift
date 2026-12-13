@@ -6,6 +6,7 @@ final class Delivery: @unchecked Sendable {
     private struct Source {
         var arrival = 0.0, shown = 0.0, gpu = 0.0
         var discardedGPU = 0.0
+        var waitMS = 0.0, gpuEnd = 0.0
         var decoded = false, replaced = false, submitted = false, skipped = false, rejected = false
         var targeted = false, lateTarget = false
     }
@@ -51,9 +52,11 @@ final class Delivery: @unchecked Sendable {
             case .decoded: slots[i].decoded = true
             case .replaced, .replacedAfterWait: slots[i].replaced = true
             case .submitted: slots[i].submitted = true
-            case .completed(let ms):
+            case .completed(let ms, let wait, let end):
                 guard ms.isFinite, ms > 0 else { stop("GPU timing unavailable") }
                 slots[i].gpu = ms
+                slots[i].waitMS = wait
+                slots[i].gpuEnd = end
             case .skipped: slots[i].skipped = true
             case .presented(let at):
                 guard slots[i].shown == 0, at.isFinite, at > arrival else { stop("Invalid presentation") }
@@ -68,6 +71,7 @@ final class Delivery: @unchecked Sendable {
         let due, presented, replaced, skipped, withinOnePeriod, within25ms, withinTwoPeriods, gapsOver25ms: Int
         let rejected, targeted, lateTargets, scheduledOnePeriod, scheduled25ms, scheduledTwoPeriods: Int
         let inputFPS, firstArrival, lastArrival, maxSourceLatenessMS, maxProfileErrorMS: Double
+        let drawableWaitMS, gpuEndToDisplayMS: Timing.Summary
         let gpuMS, discardedGPUMS, latencyMS, intervalMS, inputIntervalMS: Timing.Summary
     }
 
@@ -87,11 +91,13 @@ final class Delivery: @unchecked Sendable {
             }
             add(.submitted)
             guard test.report() == nil else { stop("Accepted incomplete callbacks") }
-            add(.completed(gpuMS: 5))
+            add(.completed(gpuMS: 5, waitMS: 2, gpuEnd: t + 0.006))
             if index == 3 { add(.skipped) }
             else { add(.presented(at: t + 0.01)) }
         }
         guard let s = test.report(), s.due == 5, s.presented == 2, s.gpuMS.count == 3,
+              s.drawableWaitMS.count == 3, s.gpuEndToDisplayMS.count == 2,
+              abs((s.gpuEndToDisplayMS.mean ?? 0) - 4) < 0.001,
               s.rejected == 1, s.targeted == 3, s.lateTargets == 1, s.inputIntervalMS.count == 4,
               s.discardedGPUMS.mean == 4.5, s.scheduled25ms == 1, s.within25ms == 2,
               s.skipped == 1, s.replaced == 1, s.withinOnePeriod == 2, s.withinTwoPeriods == 2,
@@ -113,6 +119,7 @@ final class Delivery: @unchecked Sendable {
             let frames = slots.dropFirst(warmup)
             var gpu = Timing(), latency = Timing(), intervals = Timing()
             var discarded = Timing(), inputIntervals = Timing()
+            var waits = Timing(), postGPU = Timing()
             var previous = 0.0, fast = 0, middle = 0, two = 0, gaps = 0
             let start = frames.first!.arrival
             var scheduledFast = 0, scheduledMiddle = 0, scheduledTwo = 0, lateness = 0.0
@@ -128,9 +135,11 @@ final class Delivery: @unchecked Sendable {
                     inputIntervals.add(1000 * (f.arrival - lastInput))
                 }
                 lastInput = f.arrival
+                waits.add(f.waitMS)
                 if f.gpu > 0 { gpu.add(f.gpu) }
                 if f.discardedGPU > 0 { discarded.add(f.discardedGPU) }
                 if f.shown == 0 { continue }
+                if f.gpuEnd > 0 { postGPU.add(1000 * (f.shown - f.gpuEnd)) }
                 if f.shown <= nominal + 1.0 / 60 { scheduledFast += 1 }
                 if f.shown <= nominal + 0.025 { scheduledMiddle += 1 }
                 if f.shown <= nominal + 2.0 / 60 { scheduledTwo += 1 }
@@ -156,6 +165,7 @@ final class Delivery: @unchecked Sendable {
                           inputFPS: Double(frames.count - 1) / (frames.last!.arrival - start),
                           firstArrival: start, lastArrival: frames.last!.arrival, maxSourceLatenessMS: 1000 * lateness,
                           maxProfileErrorMS: 1000 * profileError,
+                          drawableWaitMS: waits.summary, gpuEndToDisplayMS: postGPU.summary,
                           gpuMS: gpu.summary, discardedGPUMS: discarded.summary, latencyMS: latency.summary,
                           intervalMS: intervals.summary, inputIntervalMS: inputIntervals.summary)
         }

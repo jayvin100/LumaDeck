@@ -323,3 +323,64 @@ Minimum duration reduced intervals over 25 ms from 44 to zero but increased mean
 A live minute settled and the previous build 6 result was retained locally. Compressed video and PCM callbacks repeatedly paused at the same time. The longest measured video decode delay was much shorter than the input gaps. Some GPU work exceeded a source period. All received pictures decoded, and the frames that did not reach the display were superseded. Audio ran short repeatedly. Opus concealment was infrequent, every measured decoder call produced PCM and the output unit reported no sample-time jumps. These counters cannot establish audible quality.
 
 The pinned transport handles audio and video on a common receive loop. Both callback timings are downstream of that loop. To separate waiting for new data from local delays, measure time in the wait, receive, handling and queue flush stages. Check packet arrival timing at the OS boundary if available. Keep only aggregates. Do not infer a particular link or a build-to-build speedup from separate flights.
+
+### Follow-up on build 7
+
+The owner reported better sound and motion. The five later live reports all settled and showed high presentation rates. The earlier simultaneous audio and video pauses were absent in those windows. No decoder output misses, Opus concealment or output sample clock jumps were counted. One minute still had brief underruns. The share of received frames shown within 25 ms varied substantially despite consistent GPU p95. Presentation gaps were still frequent. Keep individual results and the owner’s network details out of Git. Sessions had different content and arrival conditions, so these observations cannot isolate a cause or quantify the effect of the build.
+
+## Build 8 · frame spacing
+
+Build 8 passed 83 XCTest cases and the complete offline check. The cold windowed replay decoded 120, presented 116, replaced one and skipped three. It recorded six gaps over 25 ms on adjacent presented pictures whose input spacing was 12–21 ms. These gaps can occur locally. This was a cold run without controlled timing. The packaged binary keeps the original rendering policy. Additional 3024×1964 verification passed on paired input with early reconstruction, two drawables, a 24 ms target and an overlay. It also passed with staggered input and a display link that requests a faster refresh without holding frames.
+
+### Drawable depth and display-link preference
+
+[Presentation protocol](Experiments/Presentation/README.md). Contiguous preflight passed at ≥92% CPU idle and ≤5% GPU use, nominal, AC. The 3024×1964 bare surface used the reference clip and staggered arrivals. Each visit had 120 warmup and 600 measured frames. Input timing error was at most 1.02 ms. Each method had two visits in reverse order. In the table, delivery and intervals >25 ms are totals, mean presentation latency covers displayed images and RMS is root mean square deviation from a 16.67 ms display interval. Columns with two values report visits separately. No picture met 25 ms from input to presentation. Do not compare the bare surface directly to live measurement conditions.
+
+```sh
+LUMADECK_BENCHMARK=1 Scripts/idle-gate.swift -- /bin/bash -ec '
+  for mode in arrival split duo split-duo hint hint split-duo duo split arrival; do
+    .build/presentation/present bench Playback "$mode" .build/reference.hevc staggered 12
+  done'
+```
+
+| Method | Shown / 1,200 | Gaps >25 ms | Interval RMS ms | Mean latency ms | p95 latency ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 1,200 | 39 | 6.60 / 5.27 | 33.49 / 33.98 | 41.125 / 41.625 |
+| Split | 1,200 | 66 | 7.33 / 5.27 | 33.30 / 33.43 | 40.500 / 41.375 |
+| Two drawables | 1,191 | 8 | 1.41 / 0.83 | 41.63 / 45.51 | 45.500 / 49.500 |
+| Split, two drawables | 1,200 | 36 | 5.36 / 6.33 | 32.83 / 32.55 | 40.375 / 40.875 |
+| Refresh preference | 1,200 | 114 | 8.52 / 6.82 | 32.97 / 34.25 | 37.625 / 37.500 |
+
+Two drawables alone smoothed intervals but lost nine pictures and increased delay. Split with two drawables preserved delivery but failed to improve cadence consistently. A faster display-link request alone produced a median callback period estimate of 8.375 ms and did not reliably improve actual presentation. This first lab revision summed split command intervals, which can overlap. Exclude its split GPU times. The revised lab measures their union and tests overlapping, disjoint and nested intervals. Delivery and display timestamps are independent of that calculation.
+
+### Moving scene with paired input
+
+The first preflight timed out with competing activity. A fresh block passed at ≥91% CPU idle and ≤9% GPU utilization, nominal, AC. Same geometry and visit lengths as above. The motion clip used alternating 0 and 12 ms input delays. The label variant puts the Metal surface in a layer-backed container beneath a changing label. Comparison to the bare layout includes both hierarchy and overlay. It cannot separate their effects. A timed target of 24 ms is relative to nominal source time, leaving 12 ms after the intentionally delayed arrivals before that target. Count actual display times.
+
+```sh
+LUMADECK_BENCHMARK=1 Scripts/idle-gate.swift -- /bin/bash -ec '
+  trial() { LUMADECK_LAB_BADGE=$1 .build/presentation/present bench Playback "$2" .build/motion.hevc paired 24; }
+  trial 0 arrival
+  trial 1 arrival
+  trial 1 split-duo
+  trial 1 split-duo-target
+  trial 1 split-duo-target
+  trial 1 split-duo
+  trial 1 arrival
+  trial 0 arrival'
+```
+
+Each row is a visit with 600 due pictures. Latencies and RMS deviations are in ms. The last column uses the GPU end timestamp and actual drawable presentation time. Timing error against the paired input schedule peaked at 2.08 ms.
+
+| Method | Shown | Within 25 ms | Within 33.33 ms | Gaps >25 ms | Interval RMS | Mean latency | p95 latency | p95 after GPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Immediate, bare | 600 | 0 | 47 | 74 | 7.85 | 39.06 | 42.500 | 25.125 |
+| Immediate, label | 600 | 0 | 265 | 53 | 7.02 | 36.19 | 44.500 | 25.125 |
+| Split, two drawables, label | 600 | 0 | 153 | 94 | 8.99 | 37.24 | 43.750 | 25.000 |
+| Split, two drawables, 24 ms, label | 600 | 0 | 39 | 31 | 8.35 | 38.57 | 41.750 | 24.875 |
+| Split, two drawables, 24 ms, label | 600 | 0 | 0 | 3 | 8.33 | 37.84 | 40.500 | 24.250 |
+| Split, two drawables, label | 600 | 0 | 294 | 68 | 8.32 | 34.46 | 37.125 | 20.000 |
+| Immediate, label | 600 | 0 | 298 | 38 | 6.74 | 35.56 | 45.000 | 24.625 |
+| Immediate, bare | 600 | 0 | 0 | 9 | 8.33 | 37.60 | 40.250 | 23.250 |
+
+The direct label layout had lower mean latency and lower interval RMS in both visits than the bare surface. Its p95 latency was higher. The split approaches failed to improve interval RMS against immediate submission with the label. In particular, a small number of gaps strictly over 25 ms can coexist with large deviations around the desired period. No schedule met the local 25 ms deadline objective. These are deliberately irregular synthetic arrivals. The screen refresh was not independently locked. Compare live GPU-end-to-display samples before ascribing a similar delay to the owner’s setup.

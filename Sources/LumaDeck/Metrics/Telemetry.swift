@@ -10,6 +10,10 @@ final class Telemetry: @unchecked Sendable {
         var withinOnePeriod = 0, within25ms = 0, withinTwoPeriods = 0
         var gpuTimeUnavailable = 0, outOfOrderPresentation = 0, gapsOver25ms = 0
         var inputGapsOver25ms = 0, inputPairsUnder8ms = 0, replacedAfterWait = 0
+        // Only successive displayed pictures with consecutive source IDs
+        // contribute. Keep just the previous pair in the in-memory session.
+        var adjacentPairs = 0, adjacentInputGaps = 0, adjacentDisplayGaps = 0, adjacentBothGaps = 0
+        var regularInputPairs = 0, displayGapsWithRegularInput = 0
         var settled: Bool {
             failed == 0 && rejected == 0 && received > 0 && received == decoded &&
             decoded == submitted + replaced && submitted == completed && submitted == presented + skipped
@@ -27,13 +31,45 @@ final class Telemetry: @unchecked Sendable {
         let presentedPerReceived: Double?
     }
 
+    /// Presentation and GPU completion can arrive in either order. A slot
+    /// collision only discards an old sample. It must never join two frames.
+    private struct Stages {
+        private struct Slot {
+            var source: UInt64?, gpuEnd = 0.0, display = 0.0
+        }
+        private var slots = Array(repeating: Slot(), count: 16)
+        var waits = Timing(), postGPU = Timing()
+
+        mutating func record(_ event: FrameEvent, sequence: UInt64) {
+            let i = Int(sequence % UInt64(slots.count))
+            switch event {
+            case .completed(_, let wait, let end):
+                waits.add(wait)
+                guard end > 0 && end.isFinite else { return }
+                if slots[i].source != sequence { slots[i] = Slot(source: sequence) }
+                slots[i].gpuEnd = end
+            case .presented(let time):
+                guard time > 0 && time.isFinite else { return }
+                if slots[i].source != sequence { slots[i] = Slot(source: sequence) }
+                slots[i].display = time
+            default: return
+            }
+            if slots[i].gpuEnd > 0 && slots[i].display > 0 {
+                postGPU.add((slots[i].display - slots[i].gpuEnd) * 1_000)
+                slots[i] = Slot()
+            }
+        }
+    }
+
     private struct Session {
         let generation: UInt64
         let requested: Quality
         let start: Double
         var counts = Counts()
+        var stages: Stages?
         var gpu = Timing(), latency = Timing(), cadence = Timing()
         var lastPresented = 0.0, lastArrival = 0.0
+        var lastSource: UInt64?
         var priorInput = 0.0, inputIntervals = Timing(), decodeDelay = Timing()
 
         init(generation: UInt64, quality: Quality, now: Double) {
@@ -42,7 +78,7 @@ final class Telemetry: @unchecked Sendable {
             start = now
         }
 
-        mutating func observe(_ event: FrameEvent, arrival: Double) {
+        mutating func observe(_ event: FrameEvent, sequence: UInt64, arrival: Double) {
             switch event {
             case .received:
                 counts.received += 1
@@ -62,7 +98,7 @@ final class Telemetry: @unchecked Sendable {
                 counts.replacedAfterWait += 1
             case .submitted:
                 counts.submitted += 1
-            case .completed(let ms):
+            case .completed(let ms, _, _):
                 counts.completed += 1
                 guard ms.isFinite, ms > 0, ms < 86_400_000 else {
                     counts.gpuTimeUnavailable += 1
@@ -88,13 +124,29 @@ final class Telemetry: @unchecked Sendable {
                 }
                 guard time > lastPresented else {
                     counts.outOfOrderPresentation += 1
+                    lastSource = nil
                     return
                 }
                 if lastPresented > 0 {
                     let interval = time - lastPresented
                     cadence.add(interval * 1_000)
                     if interval > 0.025 { counts.gapsOver25ms += 1 }
+                    let input = arrival - lastArrival
+                    if let lastSource, sequence > lastSource, sequence - lastSource == 1,
+                       input > 0, lastArrival > 0, arrival <= time, lastArrival <= lastPresented {
+                        counts.adjacentPairs += 1
+                        if input > 0.025 { counts.adjacentInputGaps += 1 }
+                        if interval > 0.025 {
+                            counts.adjacentDisplayGaps += 1
+                            if input > 0.025 { counts.adjacentBothGaps += 1 }
+                        }
+                        if (0.012...0.021).contains(input) {
+                            counts.regularInputPairs += 1
+                            if interval > 0.025 { counts.displayGapsWithRegularInput += 1 }
+                        }
+                    }
                 }
+                lastSource = sequence
                 lastPresented = time
                 lastArrival = arrival
             }
@@ -105,6 +157,7 @@ final class Telemetry: @unchecked Sendable {
     // The ordinary diagnostics and watchdog continue uninterrupted.
     struct Window: Encodable {
         let counts: Counts
+        let drawableWaitMS, gpuEndToDisplayMS: Timing.Summary
         let gpuMS, arrivalToPresentationMS, presentationIntervalMS, inputIntervalMS, arrivalToDecodedMS: Timing.Summary
     }
 
@@ -116,16 +169,18 @@ final class Telemetry: @unchecked Sendable {
         lock.withLock {
             let start = clock()
             trial = Session(generation: session.generation, quality: session.requested, now: start)
+            trial?.stages = Stages()
             return start
         }
     }
 
     func finishTrial(requireSettled: Bool = false) -> Window? {
         lock.withLock {
-            guard let t = trial else { return nil }
+            guard let t = trial, let stages = t.stages else { return nil }
             if requireSettled && !t.counts.settled { return nil }
             trial = nil
-            return Window(counts: t.counts, gpuMS: t.gpu.summary, arrivalToPresentationMS: t.latency.summary,
+            return Window(counts: t.counts, drawableWaitMS: stages.waits.summary,
+                          gpuEndToDisplayMS: stages.postGPU.summary, gpuMS: t.gpu.summary, arrivalToPresentationMS: t.latency.summary,
                           presentationIntervalMS: t.cadence.summary, inputIntervalMS: t.inputIntervals.summary,
                           arrivalToDecodedMS: t.decodeDelay.summary)
         }
@@ -161,9 +216,10 @@ final class Telemetry: @unchecked Sendable {
     func record(_ event: FrameEvent, sequence: UInt64, arrival: Double, generation: UInt64) {
         lock.withLock {
             guard session.generation == generation, arrival >= earliestArrival else { return }
-            session.observe(event, arrival: arrival)
+            session.observe(event, sequence: sequence, arrival: arrival)
             if let start = trial?.start, arrival >= start, arrival < start + Self.trialDuration {
-                trial?.observe(event, arrival: arrival)
+                trial?.observe(event, sequence: sequence, arrival: arrival)
+                trial?.stages?.record(event, sequence: sequence)
                 if case .decoded = event { trial?.decodeDelay.add((CACurrentMediaTime() - arrival) * 1000) }
             }
         }

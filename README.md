@@ -2,7 +2,7 @@
 
 A personal Apple Silicon PS5 Remote Play client for a local network. The 0.1 build pairs independently, decodes low-delay HEVC in VideoToolbox, scales luma in Metal, and outputs extended-range RGB to a native macOS window. The offline lab uses the same decoder and renderer as live play.
 
-**Status** · Build 7 is installed and completed a coordinated live measurement. Normal launch, gameplay and controls worked on build 5. The owner still heard crackling and saw uneven motion on build 6. Build 7 recovers available audio copies before asking Opus to fill a gap and smooths abrupt changes in sound. Audio underruns and uneven motion remain open. The receiver recorded simultaneous gaps in audio and video delivery. Build 3 previously verified wake, hardware-decoded P010 PQ video, PCM delivery and return to rest. A quality-preserving 2× speedup and sustained performance remain unproven. See [HANDOFF.md](HANDOFF.md) for the remaining acceptance work.
+**Status** · Build 8 is installed and tested offline. The owner reported better sound and motion on build 7. Delivery varied between live measurements, with occasional underruns and uneven frame spacing. Build 8 compares the timing of consecutive pictures at input and display, and measures the final wait after rendering. The same single playback path is active. Live confirmation is pending. Build 3 previously verified wake, hardware-decoded P010 PQ video, PCM delivery and return to rest. A quality-preserving 2× speedup and sustained performance remain unproven. See [HANDOFF.md](HANDOFF.md) for the remaining acceptance work.
 
 ## Play
 

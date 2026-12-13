@@ -77,7 +77,9 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
     var activity: NSObjectProtocol?
     var samples: [Load] = []
     var layer = CAMetalLayer()
-    var ticks: [Double] = []
+    private let badgeLayout = ProcessInfo.processInfo.environment["LUMADECK_LAB_BADGE"] == "1"
+    private var badge: NSTextField?
+    var ticks: [(time: Double, period: Double)] = []
     var observedWindow = false
     var player: Replay!
     var trial: Trial!
@@ -96,7 +98,34 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         window.ignoresMouseEvents = true
         window.isReleasedWhenClosed = false
         window.backgroundColor = .black
-        let view = window.contentView!
+        let container = window.contentView!
+        let view: NSView
+        if badgeLayout {
+            // Mirror the live surface hierarchy during a measurement. No
+            // controls, network activity, camera, or actual stream data.
+            container.wantsLayer = true
+            view = NSView(frame: container.bounds)
+            view.autoresizingMask = [.width, .height]
+            container.addSubview(view)
+            let label = NSTextField(labelWithString: "   Offline · 00 s   ")
+            label.wantsLayer = true
+            label.layer?.zPosition = 1
+            label.layer?.cornerRadius = 8
+            label.layer?.masksToBounds = true
+            label.font = .monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+            label.textColor = .white
+            label.backgroundColor = NSColor(srgbRed: 0.04, green: 0.23, blue: 0.53, alpha: 0.97)
+            label.drawsBackground = true
+            label.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+                label.bottomAnchor.constraint(equalTo: container.safeAreaLayoutGuide.bottomAnchor, constant: -28)
+            ])
+            badge = label
+        } else {
+            view = container
+        }
         view.layer = layer
         view.wantsLayer = true
         layer.contentsScale = window.backingScaleFactor
@@ -115,6 +144,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             if let candidate = Challenger(rawValue: args[2]), let device = layer.device {
                 renderer.labUpscale = try candidate.make(device)
             }
+            if trial.schedule.doubleBuffered { layer.maximumDrawableCount = 2 }
             renderer.labSplit = trial.schedule.early
             renderer.labKeepFresh = trial.schedule == .fresh
             renderer.labMinimumDuration = trial.minimumMS.map { $0 / 1000 }
@@ -124,7 +154,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             }
             let source = Feed(renderer, delivery, onTick: trial.schedule == .link)
             feed = source
-            if trial.schedule == .link {
+            if trial.schedule.requestsLink {
                 let display = view.displayLink(target: self, selector: #selector(onDisplay(_:)))
                 display.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
                 display.add(to: .main, forMode: .common)
@@ -156,11 +186,12 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
     }
 
     @objc func onDisplay(_ sender: CADisplayLink) {
-        ticks.append(CACurrentMediaTime())
-        feed.tick()
+        ticks.append((CACurrentMediaTime(), sender.targetTimestamp - sender.timestamp))
+        if trial.schedule == .link { feed.tick() }
     }
 
     func sample() {
+        badge?.stringValue = String(format: "   Offline · %02d s   ", samples.count)
         samples.append(Load())
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.sample() }
     }
@@ -169,7 +200,9 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         let mode, schedule, profile: String
         let targetDelayMS, minimumMS: Double?
         let counts: Delivery.Report
-        let callbacks: Int
+        let badgeLayout: Bool
+        let callbacks, drawableCount: Int
+        let linkPeriodMS: Timing.Summary
         let samples: [Load]
     }
 
@@ -185,9 +218,15 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
               window.occlusionState.contains(.visible) else { stop("Window hidden or resized") }
         if bench {
             let span = report.firstArrival...report.lastArrival
+            let activeTicks = ticks.filter { span.contains($0.time) }
+            var linkPeriod = Timing()
+            for tick in activeTicks { linkPeriod.add(tick.period * 1000) }
+            guard !trial.schedule.requestsLink || linkPeriod.count > 0 else { stop("Display link inactive") }
+            guard !trial.schedule.doubleBuffered || layer.maximumDrawableCount == 2 else { stop("Drawable limit changed") }
             let result = Result(mode: args[2], schedule: args[3], profile: trial.profile.rawValue,
                                 targetDelayMS: trial.targetDelayMS, minimumMS: trial.minimumMS, counts: report,
-                                callbacks: ticks.filter { span.contains($0) }.count,
+                                badgeLayout: badgeLayout, callbacks: activeTicks.count, drawableCount: layer.maximumDrawableCount,
+                                linkPeriodMS: linkPeriod.summary,
                                 samples: samples.filter { span.contains($0.seconds) })
             let encoder = JSONEncoder()
             encoder.outputFormatting = .sortedKeys

@@ -37,3 +37,7 @@ Build 6 could hand Opus an empty unit while the same packet contained a usable c
 The owner ran several consecutive trials. Keep the latest five live reports together under one atomic replacement, with a separate file for replays. Preserve existing top-level fields for the newest result. The test report retains aggregate counts only.
 
 In immediate playback, defer neural encoding until the renderer has accepted a drawable. Encoding a superseded frame could invalidate a good reference and cost a full redraw. Keep split submission and minimum-duration presentation in the lab until both latency and delivery qualify.
+
+## 8. Use matched pictures to diagnose uneven motion
+
+Delivery was high across later build 7 trials, yet frame spacing and latency still varied. A marginal count of input gaps and another of display gaps cannot tell whether both describe the same pictures. Build 8 uses source order to compare adjacent intervals. It also joins asynchronous GPU and screen callbacks in a bounded table only during an explicit measurement. Positive wait intervals enter fixed-size histograms. Check the number of timing samples before interpreting the result. Keep the scheduled target, refresh preference, reduced drawable depth and split GPU submissions in the offline lab. [The initial comparisons](BENCHMARKS.md#build-8--frame-spacing) did not establish consistent improvement at matched latency and delivery.

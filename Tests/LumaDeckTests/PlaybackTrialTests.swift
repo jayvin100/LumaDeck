@@ -68,6 +68,54 @@ final class PlaybackTrialTests: XCTestCase {
         XCTAssertEqual(health.audioArrivalGaps, 1)
     }
 
+    func testPresentationAndGPUCompletionMatchInEitherOrderAndNeverAcrossSlots() throws {
+        let t = Telemetry()
+        t.beginTrial { 10 }
+        func record(_ event: FrameEvent, _ source: UInt64) {
+            t.record(event, sequence: source, arrival: 10, generation: 0)
+        }
+        record(.completed(gpuMS: 8, waitMS: 0.25, gpuEnd: 10.010), 1)
+        record(.presented(at: 10.016), 1)
+        record(.presented(at: 10.032), 2)
+        record(.completed(gpuMS: 8, waitMS: 0.5, gpuEnd: 10.024), 2)
+        record(.completed(gpuMS: 8, waitMS: 0.75, gpuEnd: 10.042), 3)
+        record(.presented(at: 10.064), 19) // same storage slot, different source
+        let w = try XCTUnwrap(t.finishTrial())
+        XCTAssertEqual(w.drawableWaitMS.count, 3)
+        XCTAssertEqual(w.drawableWaitMS.mean, 0.5)
+        XCTAssertEqual(w.gpuEndToDisplayMS.count, 2)
+        XCTAssertEqual(try XCTUnwrap(w.gpuEndToDisplayMS.mean), 7, accuracy: 0.0001)
+        t.beginTrial { 11 }
+        t.record(.presented(at: 11.01), sequence: 3, arrival: 11, generation: 0)
+        XCTAssertEqual(t.finishTrial()?.gpuEndToDisplayMS.count, 0)
+    }
+
+    func testSpacingComparesOnlyContiguousDisplayedSourcePairs() throws {
+        let t = Telemetry()
+        t.beginTrial { 10 }
+        func shown(_ n: UInt64, _ arrival: Double, _ display: Double) {
+            t.record(.presented(at: 10 + display), sequence: n, arrival: 10 + arrival, generation: 0)
+        }
+        shown(1, 0.000, 0.015)
+        shown(2, 0.016, 0.044) // regular input, long display gap
+        shown(3, 0.047, 0.077) // both long
+        shown(4, 0.075, 0.094) // only input long
+        shown(6, 0.110, 0.135) // missing source
+        shown(7, 0.115, 0.151) // short input
+        shown(9, 0.145, 0.182)
+        shown(8, 0.130, 0.170) // callback out of order
+        shown(10, 0.161, 0.210) // previous callback must break the pair
+        shown(11, 0.178, 0.225)
+        let counts = try XCTUnwrap(t.finishTrial()).counts
+        XCTAssertEqual(counts.adjacentPairs, 5)
+        XCTAssertEqual(counts.adjacentInputGaps, 2)
+        XCTAssertEqual(counts.adjacentDisplayGaps, 2)
+        XCTAssertEqual(counts.adjacentBothGaps, 1)
+        XCTAssertEqual(counts.regularInputPairs, 2)
+        XCTAssertEqual(counts.displayGapsWithRegularInput, 1)
+        XCTAssertEqual(counts.outOfOrderPresentation, 1)
+    }
+
     func testOverlappingTransportPausesArePairedOnceInEitherOrder() {
         var p = MediaPauses()
         for (isVideo, time) in [(true, 0.0), (false, 0.01), (true, 0.080), (false, 0.095),
