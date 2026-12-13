@@ -68,6 +68,7 @@ final class Application: NSObject, NSApplicationDelegate {
         }
         offline = automated || launch == .offline
         shell.onTrial = { [weak self] in self?.beginTrial() }
+        shell.onShowDiagnostics = { [weak self] in self?.updateDiagnostics(CACurrentMediaTime()) }
         shell.onConnect = { [weak self] in self?.connect() }
         shell.onPair = { [weak self] in self?.pair($0, $1, $2) }
         shell.onQuit = { [weak self] in
@@ -574,6 +575,12 @@ final class Application: NSObject, NSApplicationDelegate {
                 return
             }
         }
+        // Maintain the bitrate sampling interval even with the overlay closed.
+        if shell.diagnosticsVisible { updateDiagnostics(now) }
+        else { _ = attempt?.health.videoSample(now) }
+    }
+
+    private func updateDiagnostics(_ now: Double) {
         let extras = attempt.map { session in
             let video = session.health.videoSample(now)
             let rate = video.mbps.map { String(format: "%.1f", $0) } ?? "—"

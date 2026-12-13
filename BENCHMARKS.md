@@ -392,3 +392,37 @@ The [recorder tests](Tests/LumaDeckTests/PlaybackRecorderTests.swift) use an acc
 The offline suite passed before finalizing the callback changes. Two preliminary passive windowed replays decoded all 120 pictures but displayed only 7 and 41. Visibility was not independently established. Those runs passed the minimum accounting test but failed to establish acceptable delivery. After the final rollover and shutdown edits the full unit suite passed again, the release was repackaged, and the signed installed replay decoded 120, presented 116, replaced two and skipped two without failures. These short cold runs are unsuitable for attributing a performance change. The renderer and model are unchanged.
 
 A temporary copy with a different bundle version and binary digest was signed independently. The copy and the installed build passed each other's designated requirements. The previous ad hoc build was preserved by the installer. No Keychain pairing was read for this check, and confirmation of the system prompt on normal launch is pending.
+
+## After build 9 · Council checks
+
+### Repeated video headers
+
+On the local hardware decoder, split the first synthetic HEVC fixture picture into its standalone VPS/SPS/PPS plus two static HDR SEI messages, then the IDR without SEI. Submit the IDR again with byte-identical inline VPS/SPS/PPS and no SEI. Finally send an explicit standalone profile with the same three parameter sets and no SEI, then another IDR. Temporarily count hardware session creations and inspect the fallback metadata passed to the frame. On build 9 the decoder recreated the session at picture two and lost both fields. After the change it reused the session through picture two, retained 24 bytes of mastering data and four bytes of light data, then correctly cleared both fields and recreated the session at picture three. [Regression coverage](Tests/LumaDeckTests/VideoTests.swift) also checks changed parameters and inline light overrides. The occurrence of this sequence during real play and any visible change are unknown.
+
+### Audio recovery
+
+Run [the offline probe](Experiments/Audio/refill.c) from the project root. It never opens an audio device.
+
+```sh
+mkdir -p .build/audio
+xcrun clang -std=c11 -O2 -Wall -Wextra -Werror -ISources/CAudio/include \
+    Experiments/Audio/refill.c Sources/CAudio/Audio.c -framework AudioToolbox -o .build/audio/refill
+.build/audio/refill
+```
+
+At 48 kHz, 14 packets of 480 frames across 13 pulls of 512 leave 64 frames. The next pull pads 448. Even with 1,440 frames replenished before the following pull, the mixer pads another 512. That is 20 ms of padding including the decay ramp. Build 9 deliberately resumes only on callback boundaries after at least 10 ms.
+
+The probe models earlier restart by splitting the next pull at the remaining refill boundary when normal prefill is available and enough data would remain. This approximates timing only. A separate temporary mixer prototype also reduced padding in the reproduction from 960 to 480 frames. For each policy the probe simulates 12 s at 48 kHz with 128/256/512-frame pulls, batches of 1–3 packets, 0–672 frames of delay spread in steps of 112 and 24 deterministic seeds. Each row covers the same 1,512 schedules. All counts are totals across schedules. Late padding starts after the first second.
+
+| Minimum remaining reserve at split | Underruns | Padded frames | Late padding | Dropped frames | Cases with more / fewer underruns than build 9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| No split, build 9 | 1,376 | 1,530,624 | 78,976 | 95,712 | — |
+| One packet | 1,405 | 1,419,008 | 33,216 | 20,096 | 119 / 22 |
+| Two packets | 1,358 | 1,438,400 | 36,352 | 20,096 | 72 / 22 |
+| Three packets | 1,376 | 1,529,856 | 78,784 | 95,712 | 0 / 0 |
+
+The first two alternatives reduce aggregate padding and discards, yet each increases late padding on 25 schedules. The third barely changes total padding and cannot improve the 1,440-frame example. Keep the production recovery path. No virtual-clock result establishes audibility or live packet behavior.
+
+### Accounting
+
+The full-rate accelerated suite passed 88 tests. The windowless presentation self-test separates a 17 ms wait for a superseded picture from three completed 2 ms waits. The production audio path passed all 27 original virtual-minute checks. No GPU performance trial or live playback took place for this change.

@@ -38,11 +38,14 @@ final class Telemetry: @unchecked Sendable {
             var source: UInt64?, gpuEnd = 0.0, display = 0.0
         }
         private var slots = Array(repeating: Slot(), count: 16)
-        var waits = Timing(), postGPU = Timing()
+        var waits = Timing(), replacementWaits = Timing(), postGPU = Timing()
 
         mutating func record(_ event: FrameEvent, sequence: UInt64) {
             let i = Int(sequence % UInt64(slots.count))
             switch event {
+            case .replacedAfterWait(let wait):
+                replacementWaits.add(wait)
+                return
             case .completed(_, let wait, let end):
                 waits.add(wait)
                 guard end > 0 && end.isFinite else { return }
@@ -161,7 +164,7 @@ final class Telemetry: @unchecked Sendable {
     // The ordinary diagnostics and watchdog continue uninterrupted.
     struct Window: Encodable {
         let counts: Counts
-        let drawableWaitMS, gpuEndToDisplayMS: Timing.Summary
+        let drawableWaitMS, replacedDrawableWaitMS, gpuEndToDisplayMS: Timing.Summary
         let gpuMS, arrivalToPresentationMS, presentationIntervalMS, inputIntervalMS, arrivalToDecodedMS: Timing.Summary
     }
 
@@ -180,6 +183,7 @@ final class Telemetry: @unchecked Sendable {
     private static func snapshot(_ t: Session) -> Window {
         let stages = t.stages!
         return Window(counts: t.counts, drawableWaitMS: stages.waits.summary,
+                      replacedDrawableWaitMS: stages.replacementWaits.summary,
                       gpuEndToDisplayMS: stages.postGPU.summary, gpuMS: t.gpu.summary,
                       arrivalToPresentationMS: t.latency.summary, presentationIntervalMS: t.cadence.summary,
                       inputIntervalMS: t.inputIntervals.summary, arrivalToDecodedMS: t.decodeDelay.summary)
@@ -253,12 +257,13 @@ final class Telemetry: @unchecked Sendable {
     }
 
     func finishTrial(requireSettled: Bool = false) -> Window? {
-        lock.withLock {
+        let closed: Session? = lock.withLock {
             guard let t = trial else { return nil }
             if requireSettled && !t.counts.settled { return nil }
             trial = nil
-            return Self.snapshot(t)
+            return t
         }
+        return closed.map(Self.snapshot)
     }
 
     private let lock = NSLock()
@@ -327,12 +332,12 @@ final class Telemetry: @unchecked Sendable {
         @unknown default: thermal = "unknown"
         }
         return lock.withLock {
-            let c = session.counts
+            let c = session.counts, gpu = session.gpu.summary
             let pressure = memory.contains(.critical) ? "critical" : memory.contains(.warning) ? "warning" : "normal"
             return Summary(generation: session.generation, quality: session.requested.rawValue,
                            thermal: thermal, memoryPressure: pressure, elapsedSeconds: CACurrentMediaTime() - session.start,
-                           counts: c, gpuMS: session.gpu.summary, arrivalToPresentationMS: session.latency.summary,
-                           presentationIntervalMS: session.cadence.summary, gpuMSByQuality: [session.requested.rawValue: session.gpu.summary],
+                           counts: c, gpuMS: gpu, arrivalToPresentationMS: session.latency.summary,
+                           presentationIntervalMS: session.cadence.summary, gpuMSByQuality: [session.requested.rawValue: gpu],
                            presentedPerReceived: c.received > 0 ? Double(c.presented) / Double(c.received) : nil)
         }
     }

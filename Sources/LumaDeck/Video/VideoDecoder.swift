@@ -1,6 +1,34 @@
 import Foundation
 import VideoToolbox
 
+/// A standalone profile can arrive before the last picture using the old
+/// configuration. Stage it until a random-access picture activates it.
+struct HEVCProfile {
+    private var sets: [UInt8: Data] = [:]
+    private var headerSEI: [Data] = []
+    private(set) var hdr = StaticHDR()
+
+    mutating func stage(_ unit: HEVCAccessUnit) -> [Data]? {
+        if !unit.parameters.isEmpty {
+            // Repeated inline parameter sets do not replace the profile.
+            // Picture SEI stays in the sample and overrides the defaults
+            // without becoming part of the hardware session configuration.
+            if unit.parameters[32] != nil &&
+                (unit.picture == nil || unit.parameters.contains { sets[$0.key] != $0.value }) {
+                headerSEI = []
+                hdr = StaticHDR()
+            }
+            sets.merge(unit.parameters) { _, new in new }
+        }
+        if !unit.headerSEI.isEmpty {
+            headerSEI = unit.headerSEI
+            hdr.merge(unit.hdr)
+        }
+        guard unit.randomAccess, sets.count == 3 else { return nil }
+        return [32, 33, 34].compactMap { sets[$0] } + headerSEI
+    }
+}
+
 /// Input and finish are serialized by the session owner. VT may complete on
 /// another thread, including before the submit call returns. Callbacks must
 /// enqueue any shutdown request and return without waiting for the owner.
@@ -11,9 +39,7 @@ final class VideoDecoder {
     private let failure: @Sendable (String) -> Void
     private var nextSequence: UInt64 = 1
     private var stopped = false
-    private var sets: [UInt8: Data] = [:]
-    private var headerSEI: [Data] = []
-    private var profileHDR = StaticHDR()
+    private var profile = HEVCProfile()
     private var pictureHDR = StaticHDR()
     private var active: HardwareSession?
     private let capacity = DispatchSemaphore(value: 4)
@@ -41,25 +67,14 @@ final class VideoDecoder {
                 event(.rejected)
                 return false
             }
-            if !unit.parameters.isEmpty {
-                sets.merge(unit.parameters) { _, new in new }
-                if unit.parameters[32] != nil {
-                    headerSEI = []
-                    profileHDR = StaticHDR()
-                }
-            }
-            if !unit.headerSEI.isEmpty {
-                headerSEI = unit.headerSEI
-                profileHDR.merge(unit.hdr)
-            }
+            let configuration = profile.stage(unit)
             // Profile headers are configuration, never frames. libchiaki can
             // deliver a new header just before flushing the previous picture.
             guard let picture = unit.picture else { return true }
             nextSequence &+= 1
             event(.received)
-            if unit.randomAccess, sets.count == 3 {
-                pictureHDR = profileHDR
-                let configuration = [32, 33, 34].compactMap { sets[$0] } + headerSEI
+            if let configuration {
+                pictureHDR = profile.hdr
                 if active?.configuration != configuration {
                     drain()
                     active = try HardwareSession(configuration: configuration)
@@ -136,8 +151,7 @@ final class VideoDecoder {
     func finish() {
         stopped = true
         drain()
-        sets.removeAll()
-        headerSEI.removeAll()
+        profile = HEVCProfile()
     }
 
     private func drain() {

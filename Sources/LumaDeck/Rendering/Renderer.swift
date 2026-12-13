@@ -328,7 +328,7 @@ final class Renderer: @unchecked Sendable {
                     labDiscardedGPU?(sequence, ms)
                 }
                 #endif
-                event(.replacedAfterWait)
+                event(.replacedAfterWait(waitMS: waitMS))
                 return
             }
             skippedAfterWait = false // guarantee progress even under continuous overload

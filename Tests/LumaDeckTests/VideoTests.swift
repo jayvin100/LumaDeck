@@ -34,6 +34,38 @@ final class VideoTests: XCTestCase {
         XCTAssertEqual(try dependent.picture?.dataBytes(), Data([0, 0, 0, 3] + p))
     }
 
+    func testRepeatedInlineSetsPreserveProfileUntilReplacement() throws {
+        let light: [UInt8] = [0x4e, 1, 144, 4, 3, 232, 1, 144, 128]
+        let display: [UInt8] = [0x4e, 1, 137, 24] + Array(UInt8(1)...24) + [128]
+        func unit(_ nals: [[UInt8]]) throws -> HEVCAccessUnit {
+            try XCTUnwrap(parse(annexB(nals)))
+        }
+        var profile = HEVCProfile()
+        XCTAssertNil(profile.stage(try unit([vps, sps, pps, display, light])))
+        let initial = try XCTUnwrap(profile.stage(try unit([idr])))
+        XCTAssertEqual(initial, [vps, sps, pps, display, light].map { Data($0) })
+        let original = profile.hdr
+        XCTAssertEqual(original.light, Data([3, 232, 1, 144]))
+        XCTAssertEqual(original.display, Data(UInt8(1)...24))
+        XCTAssertEqual(profile.stage(try unit([vps, sps, pps, idr])), initial)
+        XCTAssertEqual(profile.hdr, original)
+        let changedLight: [UInt8] = [0x4e, 1, 144, 4, 4, 5, 6, 7, 128]
+        let inline = try unit([vps, sps, pps, changedLight, idr])
+        XCTAssertEqual(profile.stage(inline), initial)
+        XCTAssertEqual(inline.hdr.light, Data([4, 5, 6, 7]))
+        XCTAssertEqual(profile.hdr, original)
+
+        var changed = profile
+        let replacement = try XCTUnwrap(changed.stage(try unit([vps, sps + [1], pps, idr])))
+        XCTAssertEqual(replacement.count, 3)
+        XCTAssertEqual(changed.hdr, StaticHDR())
+        // A fresh standalone profile with no SEI deliberately clears HDR.
+        XCTAssertNil(profile.stage(try unit([vps, sps, pps])))
+        XCTAssertNil(profile.stage(try unit([p])))
+        XCTAssertEqual(profile.stage(try unit([idr])), [vps, sps, pps].map { Data($0) })
+        XCTAssertEqual(profile.hdr, StaticHDR())
+    }
+
     func testMixedPrefixesAUDAndMultipleSlicesSurviveCallback() throws {
         let aud: [UInt8] = [0x46, 1, 0x10]
         let second: [UInt8] = [0x26, 1, 0x40]

@@ -35,6 +35,7 @@ private final class VideoSurface: NSView {
 @MainActor
 final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     var onTrial: () -> Void = {}
+    var onShowDiagnostics: () -> Void = {}
     var onConnect: () -> Void = {}
     var onPair: (String, String, String) -> Void = { _, _, _ in }
     var onDisconnect: () -> Void = {}
@@ -167,6 +168,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         measureItem?.title = text ?? "Measure 60 Seconds of Playback"
         badge.isHidden = text == nil
     }
+    var diagnosticsVisible: Bool { !overlay.isHidden }
     func diagnostics(_ text: String) { overlay.stringValue = text }
     func setController(_ present: Bool) { model.controller = present }
 
@@ -264,6 +266,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
 
     @objc private func toggleDiagnostics(_ sender: NSMenuItem) {
         overlay.isHidden.toggle()
+        if diagnosticsVisible { onShowDiagnostics() }
         sender.title = overlay.isHidden ? "Show Diagnostics" : "Hide Diagnostics"
     }
 

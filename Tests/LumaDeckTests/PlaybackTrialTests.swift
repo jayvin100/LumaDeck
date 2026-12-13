@@ -52,13 +52,17 @@ final class PlaybackTrialTests: XCTestCase {
         for (i, arrival) in [20.0, 20.028, 20.033].enumerated() {
             t.record(.received, sequence: UInt64(i), arrival: arrival, generation: 0)
             t.record(.decoded, sequence: UInt64(i), arrival: arrival, generation: 0)
-            t.record(i == 1 ? .replacedAfterWait : .replaced, sequence: UInt64(i), arrival: arrival, generation: 0)
+            t.record(i == 1 ? .replacedAfterWait(waitMS: 17.25) : .replaced, sequence: UInt64(i), arrival: arrival, generation: 0)
         }
         let window = try XCTUnwrap(t.finishTrial(requireSettled: true))
         XCTAssertEqual(window.counts.inputGapsOver25ms, 1)
         XCTAssertEqual(window.counts.inputPairsUnder8ms, 1)
         XCTAssertEqual(window.counts.replaced, 3)
         XCTAssertEqual(window.counts.replacedAfterWait, 1)
+        XCTAssertEqual(window.replacedDrawableWaitMS.count, 1)
+        XCTAssertEqual(window.replacedDrawableWaitMS.mean, 17.25)
+        XCTAssertEqual(window.drawableWaitMS.count, 0)
+        XCTAssertEqual(window.gpuEndToDisplayMS.count, 0)
 
         let health = MediaHealth()
         health.audio(100)
