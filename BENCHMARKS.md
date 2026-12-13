@@ -469,3 +469,11 @@ In the pinned library, the audio receiver passes the first frame index once per 
 With a duplicate and 800 additional synthetic video packets received without loss, the shared estimate became 20 / 841, or 2.378%. The old default 5% cap would leave it unchanged. This example establishes a possible error in receiver feedback. Live packet grouping, duplicate frequency, console bitrate adaptation and any link to stutter remain unmeasured.
 
 The lab candidate tracks unique packet positions within a fixed-width sequence window. It passed all 502 generated combinations of absent or duplicated packets with one or two source units, plus separate checks for wrap, reordering and bounds. The original 32 audio histories passed as well. The candidate depends on a known first position, at most 64 slots and stable grouping. It cannot infer a missing tail without a later arrival. Before adoption, check variable grouping, delayed arrivals spanning reports and concurrent resets. Keep the trial separate from playback and use aggregate counts only.
+
+### Build 10 offline release check
+
+The installed build includes the HDR header fix, bounded retry replenishment after sustained visible playback and additional aggregate counters. It retains the immediate single 16-channel renderer and the previous transport settings. The alternative audio sequence estimator remains in the offline experiment.
+
+The release package passed signature checks and matched the installed executable. The installer verified the old and new signing requirements against both versions. All 93 tests passed with full-rate recorder simulation, as did 27 virtual audio minutes, the linked receiver histories and the 502 fixed-width lab cases.
+
+The installed binary ran the 120-picture synthetic fixture with `--smoke`. It decoded all 120, replaced one, submitted and completed 119, presented 117 and skipped two, with no failures or rejections. Five display intervals exceeded 25 ms with regular adjacent input. This cold windowed check establishes basic operation. Fullscreen cadence, real audio, ordinary Keychain access and any performance improvement still require live evidence.
