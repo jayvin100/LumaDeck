@@ -1,0 +1,42 @@
+# LumaDeck licensing and credits
+
+LumaDeck's original application code is licensed under the **GNU Affero General Public License, version 3 only**. Its contributors grant the same additional permission for OpenSSL under section 7, subject to the same source condition, as the one reproduced at the end of [COPYING](COPYING). This grant covers only their own contributions. LumaDeck comes without warranty to the extent permitted by law. You may copy, modify and convey it under those terms. All third-party software, shaders and model parameters retain their own authorship and notices.
+
+## Streaming dependencies
+
+[Chiaki and chiaki-ng](https://github.com/chiaki-ng/chiaki-ng/tree/f30da0aaeb96fc0026cc03683153f682352e7d7c) contributors include Florian Märkl and Street Pea. LumaDeck builds libchiaki from v1.10.1, commit `f30da0aaeb96fc0026cc03683153f682352e7d7c`. Its source headers use `LicenseRef-AGPL-3.0-only-OpenSSL`. [COPYING](COPYING) reproduces the upstream terms verbatim. The bitstream reader also uses Christian König's [AMD header](Licenses/chiaki-vl_rbsp.txt), © 2013 Advanced Micro Devices, Inc., under an MIT-style permission.
+
+On 2026-12-13 LumaDeck changed one cancellation branch in its private build copy of `lib/src/streamconnection.c`. The change in [Scripts/deps.sh](Scripts/deps.sh) routes handshake cancellation through the congestion-control join before Takion teardown. The upstream checkout stays untouched.
+
+The parent commit selects these submodules. Exact Git objects take precedence over release labels.
+
+| Dependency | Source revision | Authors and terms |
+| --- | --- | --- |
+| nanopb 0.4.9.2 | [160d4f09](https://github.com/nanopb/nanopb/tree/160d4f09e5fabb2b66aa2dea32d4f38ace2c4b3f) | Petteri Aimonen, [zlib](Licenses/nanopb.txt) |
+| Jerasure 2.0 | [505ccb4b](https://github.com/streetpea/jerasure/tree/505ccb4bc69eee8d7ea40a6089a056b99671134f) | James S. Plank and Kevin Greenan, [BSD-3-Clause](Licenses/jerasure.txt) and [2014 source notices](Licenses/jerasure-sources.txt) |
+| GF-Complete | [fa54a467](https://github.com/streetpea/gf-complete/tree/fa54a4670a5705c84abf6c24b92b0cd479625478) | James S. Plank, Ethan L. Miller, Kevin M. Greenan, Benjamin A. Arnold, John A. Burnum, Adam W. Disney and Allen C. McBride, [BSD-3-Clause](Licenses/gf-complete.txt) |
+| libcurl 8.11.1 | [75a2079d](https://github.com/curl/curl/tree/75a2079d5c28debb2eaa848ca9430f1fe0d7844c) | Daniel Stenberg and contributors, [curl license](Licenses/curl.txt). [ISC and BSD notices](Licenses/curl-components.txt) also cover optional source files. |
+
+The native build checks these Homebrew versions. The included texts come from the corresponding installed packages.
+
+| Component | Authors and terms |
+| --- | --- |
+| OpenSSL 3.5.10 | © 1998–2026 [The OpenSSL Project Authors](Licenses/openssl-authors.md), © 1995–1998 Eric A. Young and Tim J. Hudson. [Apache-2.0](Licenses/openssl.txt) applies to [OpenSSL 3](https://openssl-library.org/source/license/index.html). |
+| Opus 1.6.1 | Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla and Amazon. [BSD-3-Clause and patent references](Licenses/opus.txt). |
+| json-c 0.19 | Eric Haszlakiewicz and Metaparadigm Pte Ltd, [MIT](Licenses/json-c.txt) |
+| libevent 2.1.13_1 | Niels Provos, Nick Mathewson and others, [BSD-3-Clause and component notices](Licenses/libevent.txt) |
+| MiniUPnPc 2.3.5 | Thomas Bernard, [BSD-3-Clause](Licenses/miniupnpc.txt) |
+
+The protobuf compiler and Python protobuf package generate build inputs. FFmpeg and x265 generate test footage. These tools run separately from the application. The system supplies Apple frameworks and zlib.
+
+## Neural upscaling
+
+**LumaDeck uses FSRCNNX x2 8-0-4-1 and 16-0-4-1, © 2017–2021 igv, under LGPL-3.0-or-later.** This covers the [upstream GLSL shaders and weights](https://github.com/chiaki-ng/chiaki-ng/tree/f30da0aaeb96fc0026cc03683153f682352e7d7c/gui/res/shaders) and their Metal and experimental Core ML translations. The 2026-12-13 adaptation combines operations into six compute kernels. The repository includes the original sources in `Experiments/Neural/Models` and the translator in `Experiments/Neural/generate.py`. Run `Scripts/neural.sh` to regenerate the Metal sources. The Neural resource directory contains the change notice, GNU GPL v3 and GNU LGPL v3 texts alongside those sources.
+
+## Conditions to preserve
+
+For private use, retain this inventory, the license texts and the source revisions with the build. Before conveying a copy to another person, review the included terms for the actual build.
+
+- Under [AGPL v3](https://spdx.org/licenses/AGPL-3.0-only.html) sections 4–6, keep legal notices, identify changes and dates, license the covered combined work accordingly and supply complete Corresponding Source for binaries by a permitted method. Include build and installation scripts, source for the OpenSSL portions used under the additional permission and installation information where required. A private repository alone does not give recipients access. Under section 13, if users interact remotely over a network with a modified version that supports this, prominently offer them its Corresponding Source at no charge.
+- Keep the shader notices and both GNU license texts. Permit modification and reverse engineering for debugging shader modifications. For a combined work, follow [LGPL v3 section 4](https://spdx.org/licenses/LGPL-3.0-or-later.html), including the required notices and either appropriate source and application code for recombination or a qualifying shared-library mechanism. Include applicable installation information.
+- Reproduce permissive-license copyright notices, conditions and disclaimers with copies. Observe restrictions on promotion and endorsement. Retain nanopb's notice, credit its origin accurately and mark altered sources. Follow [Apache-2.0 section 4](https://www.apache.org/licenses/LICENSE-2.0) for OpenSSL, including the license, applicable attributions and NOTICE material, and prominent notices on modified files.

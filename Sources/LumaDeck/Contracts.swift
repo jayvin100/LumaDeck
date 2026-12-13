@@ -1,0 +1,30 @@
+import Foundation
+import CoreVideo
+import CoreMedia
+import QuartzCore
+import Metal
+
+enum Quality: String, CaseIterable, Sendable {
+    case adaptive = "Adaptive"
+    case direct = "Direct"
+    case spatial = "Spatial"
+    case advanced = "Advanced"
+}
+struct VideoFrame: @unchecked Sendable {
+    let buffer: CVPixelBuffer
+    let sequence: UInt64
+    let arrival: CFTimeInterval
+    let generation: UInt64
+    var format: CMFormatDescription? = nil
+}
+enum FrameEvent: Sendable {
+    case received, decoded, replaced, rejected, submitted, completed(gpuMS: Double)
+    case presented(at: Double), skipped, failed, reused
+}
+typealias Measure = @Sendable (FrameEvent, UInt64, Double, UInt64) -> Void // event, sequence, arrival host time seconds, generation
+struct Registration: Codable, Equatable, Sendable {
+    let host: String
+    let mac: Data
+    let registrationKey: Data
+    let sessionKey: Data
+}

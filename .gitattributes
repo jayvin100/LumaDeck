@@ -1,0 +1,5 @@
+* text=auto
+*.swift text eol=lf
+*.sh text eol=lf
+Experiments/Neural/Models/*.glsl -text -whitespace
+Licenses/openssl-authors.md conflict-marker-size=12

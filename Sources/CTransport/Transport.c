@@ -1,0 +1,372 @@
+// All libchiaki objects stay behind this ABI. Public calls are serialized on the
+// app's worker. Callbacks run on libchiaki threads and borrow their arguments
+// only for the duration of the call. Never synchronously reenter from a callback.
+#define __STDC_WANT_LIB_EXT1__ 1
+#include "CTransport.h"
+
+#include <arpa/inet.h>
+#include <dispatch/dispatch.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <chiaki/discovery.h>
+#include <chiaki/opusdecoder.h>
+#include <chiaki/session.h>
+
+static pthread_once_t initialization = PTHREAD_ONCE_INIT;
+static bool initialized;
+static ChiakiLog silent;
+
+static void initialize(void) {
+    chiaki_log_init(&silent, 0, NULL, NULL);
+    initialized = chiaki_lib_init() == CHIAKI_ERR_SUCCESS;
+}
+
+static bool ready(void) {
+    return pthread_once(&initialization, initialize) == 0 && initialized;
+}
+
+static void wipe(void *bytes, size_t count) {
+    (void)memset_s(bytes, count, 0, count);
+}
+
+// No DNS, numeric aliases, broadcast addresses on home /24s, or public hosts.
+bool ld_valid_host(const char *host) {
+    struct in_addr addr;
+    char canonical[INET_ADDRSTRLEN];
+    if (!host || inet_pton(AF_INET, host, &addr) != 1 ||
+        !inet_ntop(AF_INET, &addr, canonical, sizeof(canonical)) || strcmp(canonical, host))
+        return false;
+    uint32_t ip = ntohl(addr.s_addr);
+    if ((ip & 255) == 0 || (ip & 255) == 255) return false;
+    return (ip >> 24) == 10 || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8;
+}
+
+static int hex_value(uint8_t c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+int ld_host_state(const char *hostID, const uint8_t *mac6, bool standby) {
+    if (!hostID || !mac6 || strlen(hostID) != 12) return -1;
+    for (int i = 0; i < 6; ++i) {
+        int hi = hex_value(hostID[2*i]), lo = hex_value(hostID[2*i+1]);
+        if (hi < 0 || lo < 0 || (hi * 16 + lo) != mac6[i]) return -1;
+    }
+    return standby ? 2 : 1;
+}
+
+static bool registration_value(const uint8_t *reg16, uint64_t *value) {
+    if (!reg16 || !reg16[0]) return false;
+    uint64_t parsed = 0;
+    size_t length = 0;
+    while (length < 16 && reg16[length]) {
+        int digit = hex_value(reg16[length]);
+        if (length >= 8 || digit < 0) return false;
+        parsed = parsed * 16 + (unsigned)digit;
+        ++length;
+    }
+    for (; length < 16; ++length)
+        if (reg16[length]) return false;
+    if (value) *value = parsed;
+    return true;
+}
+
+typedef struct {
+    dispatch_semaphore_t done;
+    uint8_t mac[6], reg[16], key[16];
+    bool success;
+} Pairing;
+
+static void paired(ChiakiRegistEvent *event, void *context) {
+    Pairing *p = context;
+    if (event->type == CHIAKI_REGIST_EVENT_TYPE_FINISHED_SUCCESS && event->registered_host) {
+        const ChiakiRegisteredHost *host = event->registered_host;
+        memcpy(p->mac, host->server_mac, sizeof(p->mac));
+        memcpy(p->reg, host->rp_regist_key, sizeof(p->reg));
+        memcpy(p->key, host->rp_key, sizeof(p->key));
+        p->success = host->target == CHIAKI_TARGET_PS5_1 && registration_value(p->reg, NULL);
+    }
+    dispatch_semaphore_signal(p->done);
+}
+
+bool ld_pair(const char *host, const uint8_t *account8, uint32_t pin,
+             uint8_t *mac6, uint8_t *reg16, uint8_t *key16, void *context, bool (*cancelled)(void *)) {
+    if (!ld_valid_host(host) || !account8 || pin > 99999999 ||
+        !mac6 || !reg16 || !key16 || !ready()) return false;
+    Pairing p = { .done = dispatch_semaphore_create(0) };
+    if (!p.done) return false;
+    ChiakiRegist reg = {0};
+    ChiakiRegistInfo info = { .host = host, .target = CHIAKI_TARGET_PS5_1, .pin = pin };
+    memcpy(info.psn_account_id, account8, sizeof(info.psn_account_id));
+    bool success = false;
+    if ((!cancelled || !cancelled(context)) && chiaki_regist_start(&reg, &silent, &info, paired, &p) == CHIAKI_ERR_SUCCESS) {
+        long timeout = 1;
+        for (int tick = 0; tick < 120 && timeout; ++tick) {
+            if (cancelled && cancelled(context)) break;
+            timeout = dispatch_semaphore_wait(p.done, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC));
+        }
+        if (timeout) chiaki_regist_stop(&reg);
+        chiaki_regist_fini(&reg); // joins before any callback data is released
+        if (!timeout && p.success) {
+            memcpy(mac6, p.mac, sizeof(p.mac));
+            memcpy(reg16, p.reg, sizeof(p.reg));
+            memcpy(key16, p.key, sizeof(p.key));
+            success = true;
+        }
+    }
+    dispatch_release(p.done);
+    wipe(&p, sizeof(p));
+    wipe(&reg, sizeof(reg));
+    wipe(&info, sizeof(info));
+    return success;
+}
+
+typedef struct {
+    dispatch_semaphore_t done;
+    const char *address;
+    const uint8_t *mac;
+    int result;
+} Probe;
+
+static void discovered(ChiakiDiscoveryHost *host, void *context) {
+    Probe *p = context;
+    if (p->result || !host->host_addr || strcmp(p->address, host->host_addr)) return;
+    if (!chiaki_discovery_host_is_ps5(host))
+        p->result = -1;
+    else if (host->state == CHIAKI_DISCOVERY_HOST_STATE_READY ||
+             host->state == CHIAKI_DISCOVERY_HOST_STATE_STANDBY)
+        p->result = ld_host_state(host->host_id, p->mac, host->state == CHIAKI_DISCOVERY_HOST_STATE_STANDBY);
+    if (p->result) dispatch_semaphore_signal(p->done);
+}
+
+static bool open_discovery(ChiakiDiscovery *discovery) {
+    if (chiaki_discovery_init(discovery, &silent, AF_INET) != CHIAKI_ERR_SUCCESS) return false;
+    const int disabled = 0;
+    if (setsockopt(discovery->socket, SOL_SOCKET, SO_BROADCAST, &disabled, sizeof(disabled))) {
+        chiaki_discovery_fini(discovery);
+        return false;
+    }
+    return true;
+}
+
+int ld_probe(const char *host, const uint8_t *mac6) {
+    if (!ld_valid_host(host) || !mac6 || !ready()) return 0;
+    struct sockaddr_in target = { .sin_family = AF_INET, .sin_len = sizeof(target),
+                                  .sin_port = htons(CHIAKI_DISCOVERY_PORT_PS5) };
+    if (inet_pton(AF_INET, host, &target.sin_addr) != 1) return 0;
+    ChiakiDiscovery discovery;
+    if (!open_discovery(&discovery)) return 0;
+    Probe probe = { .done = dispatch_semaphore_create(0), .address = host, .mac = mac6 };
+    ChiakiDiscoveryThread thread;
+    ChiakiDiscoveryPacket packet = { .cmd = CHIAKI_DISCOVERY_CMD_SRCH,
+                                     .protocol_version = CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5 };
+    if (probe.done && chiaki_discovery_thread_start(&thread, &discovery, discovered, &probe) == CHIAKI_ERR_SUCCESS) {
+        if (chiaki_discovery_send(&discovery, &packet, (struct sockaddr *)&target, sizeof(target)) == CHIAKI_ERR_SUCCESS)
+            dispatch_semaphore_wait(probe.done, dispatch_time(DISPATCH_TIME_NOW, 650 * NSEC_PER_MSEC));
+        chiaki_discovery_thread_stop(&thread); // joins before reading result
+    }
+    if (probe.done) dispatch_release(probe.done);
+    chiaki_discovery_fini(&discovery);
+    return probe.result;
+}
+
+bool ld_wake(const char *host, const uint8_t *reg16) {
+    uint64_t value;
+    if (!ld_valid_host(host) || !registration_value(reg16, &value) || !ready()) return false;
+    ChiakiDiscovery discovery;
+    if (!open_discovery(&discovery)) return false;
+    ChiakiErrorCode result = chiaki_discovery_wakeup(&silent, &discovery, host, value, true);
+    chiaki_discovery_fini(&discovery);
+    return result == CHIAKI_ERR_SUCCESS;
+}
+
+enum Phase { Connecting, AwaitingPIN, Connected, Ended };
+struct LDSession {
+    ChiakiSession stream;
+    ChiakiOpusDecoder opus;
+    LDCallbacks cb;
+    atomic_int phase;
+};
+
+static bool retryable(ChiakiQuitReason reason) {
+    switch (reason) {
+        case CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN:
+        case CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED:
+        case CHIAKI_QUIT_REASON_CTRL_UNKNOWN:
+        case CHIAKI_QUIT_REASON_CTRL_CONNECT_FAILED:
+        case CHIAKI_QUIT_REASON_CTRL_CONNECTION_REFUSED:
+        case CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN:
+            return true;
+        default:
+            // Do not attempt to take over an occupied session or countermand
+            // a remote shutdown/disconnect.
+            return false;
+    }
+}
+
+static void event_received(ChiakiEvent *event, void *context) {
+    LDSession *s = context;
+    int expected = Connecting;
+    int status;
+    switch (event->type) {
+        case CHIAKI_EVENT_CONNECTED:
+            if (!atomic_compare_exchange_strong(&s->phase, &expected, Connected)) return;
+            status = 1;
+            break;
+        case CHIAKI_EVENT_QUIT:
+            if (atomic_exchange(&s->phase, Ended) == Ended) return;
+            status = retryable(event->quit.reason) ? 2 : 3;
+            break;
+        case CHIAKI_EVENT_LOGIN_PIN_REQUEST:
+            if (!atomic_compare_exchange_strong(&s->phase, &expected, AwaitingPIN)) return;
+            status = 4;
+            break;
+        case CHIAKI_EVENT_RUMBLE:
+            if (s->cb.rumble && atomic_load(&s->phase) == Connected)
+                s->cb.rumble(s->cb.context, event->rumble.left, event->rumble.right);
+            return;
+        case CHIAKI_EVENT_TRIGGER_INTENSITY:
+        case CHIAKI_EVENT_TRIGGER_EFFECTS: {
+            if (!s->cb.triggers || atomic_load(&s->phase) != Connected) return;
+            // The pinned stream connection processes pad info and effects on
+            // the same Takion callback thread. Its default is Strong. Apple
+            // has no global attenuation API, so reduced settings release both.
+            LDTriggerEffects pair = { .left.mode = 0x05, .right.mode = 0x05 };
+            if (event->type == CHIAKI_EVENT_TRIGGER_INTENSITY) {
+                if (event->intensity == Strong) return;
+            } else if (s->stream.stream_connection.trigger_intensity == Strong) {
+                const ChiakiTriggerEffectsEvent *effects = &event->trigger_effects;
+                pair.left.mode = effects->type_left;
+                pair.right.mode = effects->type_right;
+                memcpy(pair.left.parameters, effects->left, sizeof(pair.left.parameters));
+                memcpy(pair.right.parameters, effects->right, sizeof(pair.right.parameters));
+            }
+            s->cb.triggers(s->cb.context, pair);
+            return;
+        }
+        default:
+            return;
+    }
+    s->cb.event(s->cb.context, status);
+}
+
+// The pinned control implementation invokes this sink unconditionally.
+static void display_restriction(void *context, bool restricted) {
+    LDSession *s = context;
+    if (atomic_load(&s->phase) != Ended)
+        s->cb.event(s->cb.context, restricted ? 5 : 6);
+}
+
+static bool video_received(uint8_t *bytes, size_t count, int32_t lost, bool recovered, void *context) {
+    (void)lost;
+    (void)recovered;
+    LDSession *s = context;
+    // The parameter sets may arrive before CHIAKI_EVENT_CONNECTED.
+    return atomic_load(&s->phase) == Ended || s->cb.video(s->cb.context, bytes, count);
+}
+
+static void audio_format(uint32_t channels, uint32_t rate, void *context) {
+    LDSession *s = context;
+    if (s->cb.audioFormat && atomic_load(&s->phase) != Ended)
+        s->cb.audioFormat(s->cb.context, rate, channels);
+}
+
+static void audio_received(int16_t *pcm, size_t frames, void *context) {
+    LDSession *s = context;
+    if (s->cb.audio && atomic_load(&s->phase) != Ended)
+        s->cb.audio(s->cb.context, pcm, frames);
+}
+
+static void destroy(LDSession *s) {
+    chiaki_session_fini(&s->stream);
+    chiaki_opus_decoder_fini(&s->opus);
+    wipe(s, sizeof(*s));
+    free(s);
+}
+
+LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16, LDCallbacks callbacks) {
+    if (!ld_valid_host(host) || !registration_value(reg16, NULL) || !key16 ||
+        !callbacks.event || !callbacks.video || !ready()) return NULL;
+    LDSession *s = calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    s->cb = callbacks;
+    atomic_init(&s->phase, Connecting);
+    ChiakiConnectInfo info = {
+        .ps5 = true, .host = host, .enable_dualsense = true,
+        .enable_idr_on_fec_failure = true, .packet_loss_max = 1.0,
+        .video_profile = { .width = 1920, .height = 1080, .max_fps = 60,
+                           .bitrate = 40000, .codec = CHIAKI_CODEC_H265_HDR }
+    };
+    memcpy(info.regist_key, reg16, sizeof(info.regist_key));
+    memcpy(info.morning, key16, sizeof(info.morning));
+    ChiakiErrorCode err = chiaki_session_init(&s->stream, &info, &silent);
+    wipe(&info, sizeof(info));
+    if (err != CHIAKI_ERR_SUCCESS) {
+        wipe(s, sizeof(*s));
+        free(s);
+        return NULL;
+    }
+
+    ChiakiCtrlDisplaySink display = { .user = s, .cantdisplay_cb = display_restriction };
+    chiaki_session_ctrl_set_display_sink(&s->stream, &display);
+    ChiakiAudioSink sink = {0};
+    chiaki_opus_decoder_init(&s->opus, &silent);
+    chiaki_opus_decoder_set_cb(&s->opus, audio_format, audio_received, s);
+    chiaki_opus_decoder_get_sink(&s->opus, &sink);
+    chiaki_session_set_audio_sink(&s->stream, &sink);
+    chiaki_session_set_event_cb(&s->stream, event_received, s);
+    chiaki_session_set_video_sample_cb(&s->stream, video_received, s);
+    if (chiaki_session_start(&s->stream) != CHIAKI_ERR_SUCCESS) {
+        destroy(s);
+        return NULL;
+    }
+    return s;
+}
+
+void ld_input(LDSession *s, const LDInput *in) {
+    if (!s || !in || atomic_load(&s->phase) != Connected) return;
+    ChiakiControllerState state;
+    chiaki_controller_state_set_idle(&state);
+    state.buttons = in->buttons;
+    state.l2_state = in->l2;
+    state.r2_state = in->r2;
+    state.left_x = in->lx;
+    state.left_y = in->ly;
+    state.right_x = in->rx;
+    state.right_y = in->ry;
+    state.touches[0] = (ChiakiControllerTouch){ .x = in->x0, .y = in->y0, .id = in->touch0 };
+    state.touches[1] = (ChiakiControllerTouch){ .x = in->x1, .y = in->y1, .id = in->touch1 };
+    state.gyro_x = in->gyroX;
+    state.gyro_y = in->gyroY;
+    state.gyro_z = in->gyroZ;
+    state.accel_x = in->accelX;
+    state.accel_y = in->accelY;
+    state.accel_z = in->accelZ;
+    state.orient_x = in->qx;
+    state.orient_y = in->qy;
+    state.orient_z = in->qz;
+    state.orient_w = in->qw;
+    chiaki_session_set_controller_state(&s->stream, &state);
+}
+
+void ld_login(LDSession *s, const char *pin) {
+    if (!s || !pin || strlen(pin) != 4 || strspn(pin, "0123456789") != 4) return;
+    int expected = AwaitingPIN;
+    if (atomic_compare_exchange_strong(&s->phase, &expected, Connecting))
+        chiaki_session_set_login_pin(&s->stream, (const uint8_t *)pin, 4);
+}
+
+void ld_stop(LDSession *s, bool requestRest) {
+    if (!s) return;
+    int previous = atomic_exchange(&s->phase, Ended);
+    // Upstream ctrl drains queued messages before processing a normal stop.
+    if (requestRest && previous == Connected) chiaki_session_goto_bed(&s->stream);
+    chiaki_session_stop(&s->stream);
+    chiaki_session_join(&s->stream);
+    destroy(s);
+}

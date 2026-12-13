@@ -1,0 +1,67 @@
+#!/bin/bash
+# Rebuild the communication boundary from immutable Git objects, never a working tree.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root="$PWD/.deps"
+src="$root/chiaki"
+out="$root/native"
+rev=f30da0aaeb96fc0026cc03683153f682352e7d7c
+mkdir -p "$root"
+export PATH="/opt/homebrew/opt/protobuf@29/bin:/opt/homebrew/bin:$PATH"
+export PKG_CONFIG_PATH="/opt/homebrew/opt/openssl@3/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+test "$(uname -m)" = arm64
+for spec in opus:1.6.1 miniupnpc:2.3.5 json-c:0.19 libevent:2.1.13_1 openssl@3:3.5.10 protobuf@29:29.6_2; do
+  opt="/opt/homebrew/opt/${spec%:*}"
+  if [[ "$(basename "$(readlink "$opt" || true)")" != "${spec#*:}" ]]; then
+    echo "Expected $spec in $opt. Recheck ABI and update the version lock before building." >&2
+    exit 1
+  fi
+done
+if [[ "$(cat "$root/pin" 2>/dev/null || true)" != "$rev" ]]; then
+  temp="$(mktemp -d "$root/export.XXXXXX")"
+  sourceDir="${CHIAKI_SOURCE:-}"
+  parts=(third-party/{curl,gf-complete,jerasure,nanopb})
+  if [[ -z "$sourceDir" ]]; then
+    sourceDir="$temp/pinned"
+    git init -q "$sourceDir"
+    git -C "$sourceDir" fetch --depth=1 https://github.com/chiaki-ng/chiaki-ng.git "$rev"
+    git -C "$sourceDir" checkout -q --detach "$rev"
+    git -C "$sourceDir" submodule update --init --depth=1 -- "${parts[@]}"
+  fi
+  mkdir -p "$temp/export"
+  git -C "$sourceDir" archive "$rev" CMakeLists.txt cmake lib third-party/CMakeLists.txt COPYING LICENSES | tar xf - -C "$temp/export"
+  for path in "${parts[@]}"; do
+    expected="$(git -C "$sourceDir" rev-parse "$rev:$path")"
+    mkdir -p "$temp/export/$path"
+    git -C "$sourceDir/$path" archive "$expected" | tar xf - -C "$temp/export/$path"
+  done
+  rm -rf "$src" "$out"
+  mv "$temp/export" "$src"
+  rm -rf "$temp"
+  echo "$rev" > "$root/pin"
+fi
+# Local change to f30da0a (2026-12-13). Join the congestion worker before
+# closing Takion if a connection is cancelled during the handshake.
+file="$src/lib/src/streamconnection.c"
+if grep -q 'CHECK_STOP(close_takion);' "$file"; then
+  test "$(grep -c 'CHECK_STOP(close_takion);' "$file")" = 1
+  sed -i '' 's/CHECK_STOP(close_takion);/CHECK_STOP(err_congestion_control); \/\* LumaDeck 2026-12-13: join before close *\//' "$file"
+fi
+grep -q 'CHECK_STOP(err_congestion_control); .*LumaDeck' "$file"
+if [[ ! -x "$root/python/bin/python3" ]]; then python3 -m venv "$root/python"; fi
+py="$root/python/bin/python3"
+if ! "$py" -c 'import google.protobuf; assert google.protobuf.__version__ == "5.29.6"' 2>/dev/null; then
+  "$py" -m pip install --disable-pip-version-check protobuf==5.29.6
+fi
+cmake -S "$src" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+   -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DCMAKE_OSX_ARCHITECTURES=arm64 \
+   -DCMAKE_PREFIX_PATH="/opt/homebrew/opt/openssl@3;/opt/homebrew/opt/protobuf@29" \
+   -DOpus_INCLUDE_DIRS=/opt/homebrew/opt/opus/include -DOPENSSL_ROOT_DIR=/opt/homebrew/opt/openssl@3 -DPYTHON_EXECUTABLE="$py" \
+   -DCHIAKI_ENABLE_GUI=OFF -DCHIAKI_ENABLE_CLI=OFF -DCHIAKI_ENABLE_TESTS=OFF \
+   -DCHIAKI_ENABLE_FFMPEG_DECODER=OFF -DCHIAKI_ENABLE_PI_DECODER=OFF \
+   -DCHIAKI_ENABLE_STEAMDECK_NATIVE=OFF -DCHIAKI_ENABLE_STEAM_SHORTCUT=OFF \
+   -DCHIAKI_ENABLE_SPEEX=OFF -DCHIAKI_LIB_ENABLE_OPUS=ON \
+   -DCHIAKI_USE_SYSTEM_JERASURE=OFF -DCHIAKI_USE_SYSTEM_NANOPB=OFF \
+   -DCHIAKI_USE_SYSTEM_CURL=OFF -DCURL_USE_LIBPSL=OFF -DCURL_USE_LIBSSH2=OFF \
+   -DUSE_LIBIDN2=OFF -DUSE_NGHTTP2=OFF -DCURL_ZSTD=OFF -DCURL_BROTLI=OFF
+cmake --build "$out" --target chiaki-lib --parallel 4

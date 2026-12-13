@@ -1,0 +1,395 @@
+import AppKit
+import SwiftUI
+import QuartzCore
+import UniformTypeIdentifiers
+
+/// The Metal view stays attached when the lobby or a sheet is visible.
+private final class VideoSurface: NSView {
+    let metalLayer = CAMetalLayer()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        layer = metalLayer
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("Programmatic view") }
+
+    override func layout() { super.layout(); resizeSurface() }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); resizeSurface() }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); resizeSurface() }
+
+    private func resizeSurface() {
+        guard let window, bounds.width > 0, bounds.height > 0 else { return }
+        let scale = window.backingScaleFactor
+        let size = convertToBacking(bounds).integral.size
+        guard scale != metalLayer.contentsScale || size != metalLayer.drawableSize else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer.contentsScale = scale
+        metalLayer.drawableSize = size
+        CATransaction.commit()
+    }
+}
+
+@MainActor
+final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
+    var onConnect: () -> Void = {}
+    var onPair: (String, String, String) -> Void = { _, _, _ in }
+    var onDisconnect: () -> Void = {}
+    var onQuit: () -> Void = {}
+    var onReplay: (URL) -> Void = { _ in }
+    var onQuality: (Quality) -> Void = { _ in }
+    var onLogin: (String) -> Void = { _ in }
+
+    private let window: NSWindow
+    private let surface: VideoSurface
+    var layer: CAMetalLayer { surface.metalLayer }
+    private let model = LobbyState()
+    private let home: NSHostingView<Lobby>
+    private let overlay = NSTextField(labelWithString: "")
+    private var qualityItems: [Quality: NSMenuItem] = [:]
+    private var transitioning = false
+    private var pendingFullscreen: Bool?
+    private var videoVisible: Bool { home.isHidden }
+
+    override init() {
+        let frame = NSRect(x: 0, y: 0, width: 960, height: 540)
+        window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        surface = VideoSurface(frame: frame)
+        home = NSHostingView(rootView: Lobby(model: model))
+        super.init()
+        window.title = "LumaDeck"
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.backgroundColor = .black
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentMinSize = NSSize(width: 600, height: 396)
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        let container = NSView(frame: frame)
+        window.contentView = container
+        home.sizingOptions = []
+        for view in [surface as NSView, home as NSView] {
+            view.frame = container.bounds
+            view.autoresizingMask = [.width, .height]
+            container.addSubview(view)
+        }
+        overlay.isHidden = true
+        overlay.isSelectable = false
+        overlay.textColor = .white
+        overlay.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
+        overlay.drawsBackground = true
+        overlay.backgroundColor = .black.withAlphaComponent(0.76)
+        overlay.maximumNumberOfLines = 0
+        overlay.lineBreakMode = .byWordWrapping
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            overlay.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+            overlay.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -16),
+            overlay.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 15)
+        ])
+        model.primary = { [weak self] in
+            guard let self else { return }
+            if self.model.busy { self.onDisconnect() }
+            else if self.model.paired { self.onConnect() }
+            else { self.pair() }
+        }
+        model.replay = { [weak self] in self?.openReplay() }
+        model.pair = { [weak self] in self?.onPair($0, $1, $2) }
+        model.login = { [weak self] in self?.onLogin($0) }
+        model.cancelLogin = { [weak self] in self?.onDisconnect() }
+        installMenus()
+        window.center()
+    }
+
+    func show() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func showVideo(fullscreen: Bool) {
+        guard !videoVisible else { return }
+        model.prompt = nil
+        home.isHidden = true
+        if fullscreen { requestFullscreen(true) }
+    }
+
+    func showHome(_ status: String, paired: Bool, busy: Bool) {
+        if videoVisible { requestFullscreen(false) }
+        home.isHidden = false
+        model.status = status
+        model.paired = paired
+        model.busy = busy
+        if !busy, model.prompt == .login { model.prompt = nil }
+    }
+
+    func askLogin() { model.prompt = .login }
+    func dismissLogin() { if model.prompt == .login { model.prompt = nil } }
+    func diagnostics(_ text: String) { overlay.stringValue = text }
+    func setController(_ present: Bool) { model.controller = present }
+
+    func setQuality(_ mode: Quality) {
+        for (quality, item) in qualityItems { item.state = quality == mode ? .on : .off }
+    }
+
+    // Closing the window and explicit Quit are intentionally separate actions.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        model.prompt = nil
+        onDisconnect()
+        return true
+    }
+
+    private func requestFullscreen(_ enabled: Bool) {
+        guard !transitioning else { pendingFullscreen = enabled; return }
+        guard window.styleMask.contains(.fullScreen) != enabled else { return }
+        transitioning = true
+        window.toggleFullScreen(nil)
+    }
+
+    private func transitionEnded() {
+        transitioning = false
+        if let wanted = pendingFullscreen {
+            pendingFullscreen = nil
+            DispatchQueue.main.async { [weak self] in self?.requestFullscreen(wanted) }
+        }
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) { transitioning = true }
+    func windowWillExitFullScreen(_ notification: Notification) { transitioning = true }
+    func windowDidEnterFullScreen(_ notification: Notification) { transitionEnded() }
+    func windowDidExitFullScreen(_ notification: Notification) { transitionEnded() }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { transitionEnded() }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { transitionEnded() }
+
+    private func installMenus() {
+        let bar = NSMenu()
+        func menu(_ title: String) -> NSMenu {
+            let submenu = NSMenu(title: title)
+            let item = bar.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            item.submenu = submenu
+            return submenu
+        }
+        @discardableResult
+        func action(_ menu: NSMenu, _ title: String, _ selector: Selector, _ key: String = "") -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: selector, keyEquivalent: key)
+            item.target = self
+            return item
+        }
+        let app = menu("LumaDeck")
+        app.addItem(withTitle: "About LumaDeck", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide LumaDeck", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(.separator())
+        action(app, "Quit LumaDeck", #selector(quit), "q")
+        let session = menu("Session")
+        action(session, "Connect", #selector(connect), "k")
+        action(session, "Pair PS5…", #selector(pair))
+        action(session, "Open HEVC Replay…", #selector(openReplay), "o")
+        session.addItem(.separator())
+        action(session, "Disconnect and Leave Console On", #selector(disconnect), "d").keyEquivalentModifierMask = [.command, .shift]
+        session.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let edit = menu("Edit")
+        for (label, key, selector) in [("Cut", "x", #selector(NSText.cut(_:))), ("Copy", "c", #selector(NSText.copy(_:))),
+                                        ("Paste", "v", #selector(NSText.paste(_:))), ("Select All", "a", #selector(NSText.selectAll(_:)))] {
+            edit.addItem(withTitle: label, action: selector, keyEquivalent: key)
+        }
+        let video = menu("Video")
+        for mode in Quality.allCases {
+            qualityItems[mode] = action(video, mode.rawValue, #selector(selectQuality(_:)))
+        }
+        video.addItem(.separator())
+        action(video, "Show Diagnostics", #selector(toggleDiagnostics(_:)), "i")
+        video.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+            .keyEquivalentModifierMask = [.command, .control]
+        NSApp.mainMenu = bar
+    }
+
+    private var idle: Bool { !videoVisible && !model.busy && model.prompt == nil && window.attachedSheet == nil }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(connect): return idle && model.paired
+        case #selector(pair), #selector(openReplay): return idle
+        case #selector(disconnect): return videoVisible || model.busy
+        default: return true
+        }
+    }
+
+    @objc private func quit() { onQuit() }
+    @objc private func disconnect() { model.prompt = nil; onDisconnect() }
+    @objc private func connect() { show(); onConnect() }
+    @objc private func pair() { show(); model.prompt = .pair }
+
+    @objc private func selectQuality(_ sender: NSMenuItem) {
+        guard let mode = qualityItems.first(where: { $0.value === sender })?.key else { return }
+        setQuality(mode)
+        onQuality(mode)
+    }
+
+    @objc private func toggleDiagnostics(_ sender: NSMenuItem) {
+        overlay.isHidden.toggle()
+        sender.title = overlay.isHidden ? "Show Diagnostics" : "Hide Diagnostics"
+    }
+
+    @objc private func openReplay() {
+        guard idle else { return }
+        show()
+        let panel = NSOpenPanel()
+        panel.title = "Open HEVC Replay"
+        panel.message = "Choose a raw Annex B video stream for offline playback."
+        panel.allowedContentTypes = ["hevc", "h265"].compactMap { UTType(filenameExtension: $0) }
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard result == .OK, let url = panel.url, let self, !self.videoVisible, !self.model.busy else { return }
+            self.onReplay(url)
+        }
+    }
+}
+
+private enum Prompt: String, Identifiable {
+    case pair, login
+    var id: String { rawValue }
+}
+
+@MainActor
+private final class LobbyState: ObservableObject {
+    @Published var status = ""
+    @Published var paired = false
+    @Published var busy = false
+    @Published var controller = false
+    @Published var prompt: Prompt?
+    var primary = {}
+    var replay = {}
+    var pair: (String, String, String) -> Void = { _, _, _ in }
+    var login: (String) -> Void = { _ in }
+    var cancelLogin = {}
+}
+
+private struct Lobby: View {
+    @ObservedObject var model: LobbyState
+
+    var body: some View {
+        ZStack {
+            Color(red: 0.035, green: 0.055, blue: 0.09)
+            RadialGradient(colors: [Color(red: 0.085, green: 0.18, blue: 0.28), .clear],
+                           center: UnitPoint(x: 0.5, y: 0.12), startRadius: 0, endRadius: 414)
+            VStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 94, height: 94).accessibilityHidden(true)
+                Text("LumaDeck").font(.system(size: 34, weight: .semibold)).tracking(-1.2)
+                HStack(spacing: 8) {
+                    if model.busy { ProgressView().controlSize(.small) }
+                    Text(model.status)
+                        .multilineTextAlignment(.center)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: 430, minHeight: 36)
+                Button(action: model.primary) {
+                    Text(model.busy ? "Cancel" : model.paired ? "Connect" : "Pair PS5…")
+                        .frame(minWidth: 126)
+                }
+                .controlSize(.large)
+                .buttonStyle(.borderedProminent)
+                .tint(Color(red: 0.28, green: 0.82, blue: 0.91))
+                .foregroundStyle(.black)
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(.bottom, 24)
+            VStack {
+                Spacer()
+                HStack {
+                    Label(model.controller ? "Controller connected" : "No controller",
+                          systemImage: model.controller ? "gamecontroller.fill" : "gamecontroller")
+                        .foregroundStyle(model.controller ? Color.mint : .secondary)
+                    Spacer()
+                    Button(action: model.replay) { Label("Open replay…", systemImage: "film") }
+                        .buttonStyle(.plain)
+                        .disabled(model.busy)
+                        .help("Play a raw HEVC file offline (⌘O)")
+                }
+                .font(.callout)
+                .padding(24)
+            }
+        }
+        .sheet(item: $model.prompt) { prompt in
+            AccessSheet(model: model, prompt: prompt)
+                .interactiveDismissDisabled()
+        }
+    }
+}
+
+private struct AccessSheet: View {
+    @ObservedObject var model: LobbyState
+    let prompt: Prompt
+    @State private var host = ""
+    @State private var account = ""
+    @State private var code = ""
+    @State private var error = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(prompt == .pair ? "Pair your PS5" : "Sign in to your PS5").font(.title2.bold())
+            if prompt == .pair {
+                Text("On your PS5, open Settings → System → Remote Play → Link Device. Use the code shown there.")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(.secondary)
+                field("Console address", "Private IPv4 address", $host)
+                field("PSN account ID", "Base64 account ID", $account)
+                field("Linking code", "8 digits", $code)
+            } else {
+                field("Console login PIN", "4 digits", $code)
+            }
+            if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+            HStack {
+                Spacer()
+                Button("Cancel") { clear(); if prompt == .login { model.cancelLogin() } }
+                    .keyboardShortcut(.cancelAction)
+                Button(prompt == .pair ? "Pair" : "Sign In", action: submit)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 420)
+    }
+
+    private func field(_ title: String, _ hint: String, _ value: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.callout.weight(.medium))
+            SecureField(hint, text: value).accessibilityLabel(title)
+        }
+    }
+
+    private func clear() {
+        host = ""
+        account = ""
+        code = ""
+        error = ""
+        model.prompt = nil
+    }
+
+    private func submit() {
+        let digits = code.filter { !$0.isWhitespace }
+        let count = prompt == .pair ? 8 : 4
+        guard digits.utf8.count == count, digits.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            error = "Enter a \(count)-digit code."
+            return
+        }
+        if prompt == .login {
+            clear()
+            model.login(digits)
+            return
+        }
+        let address = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty else { error = "Enter your console’s private address."; return }
+        guard Data(base64Encoded: id)?.count == 8 else {
+            error = "Enter the Base64 ID for your PSN account."
+            return
+        }
+        clear()
+        model.pair(address, id, digits)
+    }
+}

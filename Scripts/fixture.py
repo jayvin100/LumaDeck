@@ -1,0 +1,125 @@
+"""Generate a local synthetic HDR10 elementary stream. No recording is needed."""
+import array
+import hashlib
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+WIDTH, HEIGHT, COUNT = 1920, 1080, 120
+
+
+def pq(nits):
+    """ST 2084 nonlinearity, absolute cd/m² to unit code."""
+    y = (nits / 10000) ** (2610 / 16384)
+    return ((3424 / 4096 + 2413 / 128 * y) / (1 + 2392 / 128 * y)) ** (2523 / 32)
+
+
+def yuv(r, g, b):
+    r, g, b = map(pq, (r, g, b))
+    y = 0.2627 * r + 0.6780 * g + 0.0593 * b
+    return (round(64 + 876 * y),
+            round(512 + 448 * (b - y) / (1 - 0.0593)),
+            round(512 + 448 * (r - y) / (1 - 0.2627)))
+
+
+def words(values):
+    data = array.array("H", values)
+    if sys.byteorder != "little":
+        data.byteswap()
+    return data.tobytes()
+
+
+def pattern():
+    # The top row exercises near-black steps, diffuse white and specular highlights.
+    levels = [0, .001, .005, .01, .05, .1, .5, 1, 2, 5, 10, 50, 100, 203, 400, 1000]
+    steps = words(yuv(n, n, n)[0] for n in levels for _ in range(WIDTH // len(levels)))
+    ramp = words(round(64 + 876 * pq(1000) * x / (WIDTH - 1)) for x in range(WIDTH))
+    # BT.2020 bars with edges aligned on both luma and chroma planes.
+    bars = [yuv(*rgb) for rgb in [(100, 100, 100), (100, 100, 0), (0, 100, 100),
+                                   (0, 100, 0), (100, 0, 100), (100, 0, 0),
+                                   (0, 0, 100), (0, 0, 0)]]
+    planes = []
+    for channel in range(3):
+        width = WIDTH if channel == 0 else WIDTH // 2
+        row = words(color[channel] for color in bars for _ in range(width // len(bars)))
+        planes.append(row * (240 if channel == 0 else 120))
+
+    neutral = words([512]) * ((HEIGHT - 240) * WIDTH // 4)
+    background = words([yuv(.2, .2, .2)[0]]) * WIDTH
+    light = yuv(400, 400, 400)[0]
+    # Moving slanted edges, alternating 1/2/4/8/16-pixel features and a thin white reticle.
+    detail = [words(light if ((x + i) // pitch + i // pitch) % 2 else 104
+                    for pitch in (1, 2, 4, 8, 16) for x in range(WIDTH // 5))
+              for i in range(32)]
+    highlight = words([yuv(1000, 1000, 1000)[0]])
+    cursor = highlight * 2 + words([64]) * 28 + highlight * 2
+    for i in range(COUNT):
+        # 60 Hz motion, then paired source frames, then a still. Lossy encoding
+        # means these repeats alone do not prove decoded pixel equality.
+        t = i if i < 60 else min(104, i & ~1)
+        yield steps * 120 + ramp * 120 + planes[0]
+        offset = 2 * (t * 7 % WIDTH)
+        lines = [row[offset:] + row[:offset] for row in detail]
+        yield b"".join(lines * 12)
+        x = 2 * (t * 17 % (WIDTH - 96))
+        track = background[:x] + cursor + background[x + len(cursor):]
+        cross = background[:x] + highlight * 96 + background[x + 192:]
+        yield track * 106 + cross * 4 + track * 106
+        for plane in planes[1:]:
+            yield neutral[:120 * WIDTH] + plane + neutral[120 * WIDTH:]
+
+
+def encode(path):
+    params = ("pools=none:frame-threads=1:wpp=0:bframes=0:aud=1:repeat-headers=1:info=0:"
+              "open-gop=0:keyint=60:scenecut=0:rc-lookahead=0:log-level=error:"
+              "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:range=limited:"
+              "chromaloc=0:master-display=G(8500,39850)B(6550,2300)R(35400,14600)"
+              "WP(15635,16450)L(10000000,1):max-cll=1000,400")
+    args = ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo",
+            "-pixel_format", "yuv420p10le", "-video_size", f"{WIDTH}x{HEIGHT}",
+            "-framerate", "60", "-i", "pipe:0", "-c:v", "libx265", "-profile:v", "main10",
+            "-preset", "ultrafast", "-qp", "16", "-x265-params", params, "-f", "hevc", str(path)]
+    with subprocess.Popen(args, stdin=subprocess.PIPE) as process:
+        for block in pattern():
+            process.stdin.write(block)
+        process.stdin.close()
+        if process.wait() != 0:
+            raise RuntimeError("Fixture encoding failed")
+
+
+def verify(path):
+    probe = subprocess.check_output(["ffprobe", "-v", "error", "-count_frames",
+                                     "-show_streams", "-of", "json", str(path)])
+    stream, = json.loads(probe)["streams"]
+    wanted = dict(codec_name="hevc", profile="Main 10", pix_fmt="yuv420p10le",
+                  width=WIDTH, height=HEIGHT, color_range="tv", color_space="bt2020nc",
+                  color_transfer="smpte2084", color_primaries="bt2020", r_frame_rate="60/1",
+                  has_b_frames=0, nb_read_frames=str(COUNT))
+    for key, value in wanted.items():
+        if stream.get(key) != value:
+            raise ValueError(f"Expected {key}={value}, got {stream.get(key)}")
+    first = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-read_intervals", "%+#1", "-show_frames",
+        "-of", "json", str(path)]))["frames"][0]
+    side_data = {item["side_data_type"]: item for item in first.get("side_data_list", [])}
+    if (side_data.get("Mastering display metadata", {}).get("max_luminance") != "10000000/10000"
+            or side_data.get("Content light level metadata", {}).get("max_content") != 1000):
+        raise ValueError("HDR10 mastering or content-light metadata is missing")
+    data = path.read_bytes()
+    if len(re.findall(rb"\x00\x00\x01\x46\x01", data)) != COUNT:
+        raise ValueError("Missing HEVC access unit delimiters")
+    return hashlib.sha256(data).hexdigest()
+
+
+if __name__ == "__main__":
+    destination = pathlib.Path(sys.argv[1]).absolute()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        generated = pathlib.Path(tmp) / "test.hevc"
+        encode(generated)
+        digest = verify(generated)
+        generated.replace(destination)
+    print(f"Verified {COUNT} frames of 1080p60 Main 10 PQ. SHA-256 {digest}  {destination}")

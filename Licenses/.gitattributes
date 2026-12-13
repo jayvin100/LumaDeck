@@ -1,0 +1,2 @@
+# Preserve the original whitespace of upstream license texts.
+*.txt -whitespace
