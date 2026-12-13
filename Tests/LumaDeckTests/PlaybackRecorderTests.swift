@@ -8,7 +8,7 @@ final class PlaybackRecorderTests: XCTestCase {
     }
 
     private func emit(_ t: Telemetry, _ n: UInt64, at time: Double, generation: UInt64 = 0) {
-        for event: FrameEvent in [.received, .decoded, .submitted, .completed(gpuMS: 6),
+        for event: FrameEvent in [.received, .decoded, .submitted, .completed(gpuMS: 6, gpuEnd: time + 0.006),
                                   .presented(at: time + 0.014)] {
             t.record(event, sequence: n, arrival: time, generation: generation)
         }
@@ -72,10 +72,18 @@ final class PlaybackRecorderTests: XCTestCase {
         XCTAssertEqual(writer.status.failed, 0)
         let saved = try reports(folder)
         XCTAssertEqual(saved.count, 361)
-        for report in saved.dropLast() {
+        for (index, report) in saved.dropLast().enumerated() {
             XCTAssertEqual(report["videoSeconds"] as? Double, 60)
             XCTAssertEqual(report["settled"] as? Bool, true)
             XCTAssertEqual(try counts(report)["presented"], frames)
+            let video = try XCTUnwrap(report["video"] as? [String: Any])
+            let postGPU = try XCTUnwrap(video["postGPUGrid120Hz"] as? [String: Int])
+            XCTAssertEqual(postGPU["one"], frames)
+            if dense {
+                let display = try XCTUnwrap(video["displayGrid120Hz"] as? [String: Int])
+                XCTAssertEqual(display["two"], index == 0 ? frames - 1 : frames)
+                XCTAssertEqual(display["over26ms"], 0)
+            }
         }
         let last = try XCTUnwrap(saved.last)
         XCTAssertEqual(last["videoSeconds"] as? Double, 13.25)

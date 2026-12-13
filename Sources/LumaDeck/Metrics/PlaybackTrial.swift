@@ -4,7 +4,7 @@ import Foundation
 /// contain aggregate delivery and hardware counters, never media or inputs.
 struct PlaybackTrial {
     struct Counters {
-        let bytes, lost, recovered: Int
+        let bytes, lost, recovered, videoFECFailures: Int
         let audio: AudioAccounting.Totals
         let audioArrivalGaps, concealments, decoderMisses, overlappingPauses: Int
         let queued: UInt32
@@ -16,6 +16,7 @@ struct PlaybackTrial {
             bytes = video?.bytes ?? 0
             lost = video?.lost ?? 0
             recovered = video?.recovered ?? 0
+            videoFECFailures = video?.fecFailures ?? 0
             audio = attempt?.sound.totals ?? .init()
             overlappingPauses = attempt?.health.overlappingPauses ?? 0
             audioArrivalGaps = attempt?.health.audioArrivalGaps ?? 0
@@ -42,7 +43,8 @@ struct PlaybackTrial {
         let video: Telemetry.Window
         let videoMbps, minSampleMbps, maxSampleMbps: Double?
         let bitrateSamples: Int
-        let lost, recovered: Int
+        let lost, recovered, videoFECFailures: Int
+        let acceptedAudioFrames, audioPulls, postPullQueueFrameSum: UInt64
         let audioGaps, audioDrops, renderedAudioFrames: UInt64
         let audioRejectedFrames, audioPaddingFrames, audioClockJumps: UInt64
         let audioArrivalGapsOver25ms, opusConcealments, opusDecoderMisses, overlappingAVPauses: Int
@@ -143,6 +145,9 @@ struct PlaybackTrial {
                       videoMbps: live ? Double(end.bytes - first.bytes) * 8e-6 / elapsed : nil,
                       minSampleMbps: lowRate, maxSampleMbps: highRate, bitrateSamples: rateSamples,
                       lost: end.lost - first.lost, recovered: end.recovered - first.recovered,
+                      videoFECFailures: end.videoFECFailures - first.videoFECFailures,
+                      acceptedAudioFrames: delta(\.accepted), audioPulls: delta(\.pulls),
+                      postPullQueueFrameSum: delta(\.depthSum),
                       audioGaps: delta(\.gaps), audioDrops: delta(\.dropped), renderedAudioFrames: delta(\.rendered),
                       audioRejectedFrames: delta(\.rejected), audioPaddingFrames: delta(\.padding),
                       audioClockJumps: delta(\.clockJumps),

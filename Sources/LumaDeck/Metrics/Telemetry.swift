@@ -39,6 +39,7 @@ final class Telemetry: @unchecked Sendable {
         }
         private var slots = Array(repeating: Slot(), count: 16)
         var waits = Timing(), replacementWaits = Timing(), postGPU = Timing()
+        var displayGrid120Hz = Grid120Hz(), postGPUGrid120Hz = Grid120Hz()
 
         mutating func record(_ event: FrameEvent, sequence: UInt64) {
             let i = Int(sequence % UInt64(slots.count))
@@ -58,7 +59,9 @@ final class Telemetry: @unchecked Sendable {
             default: return
             }
             if slots[i].gpuEnd > 0 && slots[i].display > 0 {
-                postGPU.add((slots[i].display - slots[i].gpuEnd) * 1_000)
+                let ms = (slots[i].display - slots[i].gpuEnd) * 1_000
+                postGPU.add(ms)
+                postGPUGrid120Hz.add(ms)
                 slots[i] = Slot()
             }
         }
@@ -137,6 +140,7 @@ final class Telemetry: @unchecked Sendable {
                 if lastPresented > 0 {
                     let interval = time - lastPresented
                     cadence.add(interval * 1_000)
+                    stages?.displayGrid120Hz.add(interval * 1_000)
                     if interval > 0.025 { counts.gapsOver25ms += 1 }
                     let input = arrival - lastArrival
                     if let lastSource, sequence > lastSource, sequence - lastSource == 1,
@@ -164,6 +168,7 @@ final class Telemetry: @unchecked Sendable {
     // The ordinary diagnostics and watchdog continue uninterrupted.
     struct Window: Encodable {
         let counts: Counts
+        let displayGrid120Hz, postGPUGrid120Hz: Grid120Hz
         let drawableWaitMS, replacedDrawableWaitMS, gpuEndToDisplayMS: Timing.Summary
         let gpuMS, arrivalToPresentationMS, presentationIntervalMS, inputIntervalMS, arrivalToDecodedMS: Timing.Summary
     }
@@ -182,7 +187,8 @@ final class Telemetry: @unchecked Sendable {
 
     private static func snapshot(_ t: Session) -> Window {
         let stages = t.stages!
-        return Window(counts: t.counts, drawableWaitMS: stages.waits.summary,
+        return Window(counts: t.counts, displayGrid120Hz: stages.displayGrid120Hz,
+                      postGPUGrid120Hz: stages.postGPUGrid120Hz, drawableWaitMS: stages.waits.summary,
                       replacedDrawableWaitMS: stages.replacementWaits.summary,
                       gpuEndToDisplayMS: stages.postGPU.summary, gpuMS: t.gpu.summary,
                       arrivalToPresentationMS: t.latency.summary, presentationIntervalMS: t.cadence.summary,

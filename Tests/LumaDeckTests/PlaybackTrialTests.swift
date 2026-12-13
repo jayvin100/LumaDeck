@@ -94,6 +94,32 @@ final class PlaybackTrialTests: XCTestCase {
         XCTAssertEqual(t.finishTrial()?.gpuEndToDisplayMS.count, 0)
     }
 
+    func testGridRetainsBothSidesOfThe25msBoundaryAndCountsLongStalls() throws {
+        let t = Telemetry()
+        t.beginTrial { 10 }
+        var time = 11.0
+        for (i, ms) in [0.0, 8.3, 16.7, 24.99, 25.01, 27, 33.4, 50, 1].enumerated() {
+            time += ms / 1000
+            let n = UInt64(i + 1)
+            let completed = FrameEvent.completed(gpuMS: 3, gpuEnd: time - 0.02505)
+            let presented = FrameEvent.presented(at: time)
+            for event in i.isMultiple(of: 2) ? [completed, presented] : [presented, completed] {
+                t.record(event, sequence: n, arrival: 10.0 + Double(n) / 60, generation: 0)
+            }
+        }
+        let window = try XCTUnwrap(t.finishTrial())
+        let g = window.displayGrid120Hz
+        XCTAssertEqual([g.one, g.two, g.three, g.four, g.fiveOrMore, g.offGrid], [1, 1, 2, 1, 1, 2])
+        XCTAssertEqual(g.count, window.presentationIntervalMS.count)
+        XCTAssertEqual(g.over26ms, 3)
+        XCTAssertEqual(window.counts.gapsOver25ms, 4)
+        XCTAssertEqual(window.postGPUGrid120Hz.three, 9)
+        XCTAssertEqual(window.postGPUGrid120Hz.count, window.gpuEndToDisplayMS.count)
+        var invalid = Grid120Hz()
+        for value in [0, -1, Double.nan, .infinity, 86_400_000] { invalid.add(value) }
+        XCTAssertEqual(invalid.count, 0)
+    }
+
     func testSpacingComparesOnlyContiguousDisplayedSourcePairs() throws {
         let t = Telemetry()
         t.beginTrial { 10 }
@@ -140,6 +166,23 @@ final class PlaybackTrialTests: XCTestCase {
         XCTAssertEqual(health.audioIssues.concealments, 2)
         XCTAssertEqual(health.audioIssues.decoderMisses, 2)
         XCTAssertEqual(health.audioCallbacks, 0)
+    }
+
+    func testFailedRepairsCountWithoutWaitingForAnotherVideoSample() throws {
+        let health = MediaHealth()
+        let decoder = VideoDecoder(generation: 1, measure: { _, _, _, _ in }, output: { _ in }, failure: { _ in })
+        let attempt = Attempt(id: 1, health: health, decoder: decoder) { _ in }
+        health.videoFECFailure()
+        let trial = PlaybackTrial(now: 10, attempt: attempt)
+        let t = Telemetry()
+        t.beginTrial { 10 }
+        health.videoFECFailure()
+        health.videoFECFailure()
+        let report = trial.report(now: 70, attempt: attempt, video: try XCTUnwrap(t.finishTrial()))
+        XCTAssertEqual(report.videoFECFailures, 2)
+        XCTAssertEqual(report.lost, 0)
+        XCTAssertEqual(report.recovered, 0)
+        XCTAssertEqual(report.video.counts.received, 0)
     }
 
     func testRateSamplesExcludePartialTicksAndDrain() throws {

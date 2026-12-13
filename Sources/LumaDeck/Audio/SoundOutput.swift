@@ -7,10 +7,14 @@ import Foundation
 // on the control queue cannot invoke a synchronous stop on that same queue.
 final class AudioAccounting: @unchecked Sendable {
     struct Totals {
+        var accepted: UInt64 = 0, pulls: UInt64 = 0, depthSum: UInt64 = 0
         var gaps: UInt64 = 0, dropped: UInt64 = 0, rendered: UInt64 = 0
         var rejected: UInt64 = 0, padding: UInt64 = 0, clockJumps: UInt64 = 0
 
         mutating func add(_ ring: OpaquePointer) {
+            accepted += ld_audio_accepted(ring)
+            pulls += ld_audio_pulls(ring)
+            depthSum += ld_audio_depth_sum(ring)
             gaps += ld_audio_underruns(ring)
             rendered += ld_audio_rendered(ring)
             let lost = ld_audio_rejected(ring)

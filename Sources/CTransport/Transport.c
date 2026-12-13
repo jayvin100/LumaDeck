@@ -228,6 +228,12 @@ static void event_received(ChiakiEvent *event, void *context) {
             if (!atomic_compare_exchange_strong(&s->phase, &expected, AwaitingPIN)) return;
             status = 4;
             break;
+        case CHIAKI_EVENT_VIDEO_FEC_FAILURE:
+            // This event can arrive without a subsequent video sample. It
+            // counts a failed repair, independent of later lost-frame totals.
+            if (s->cb.videoFECFailure && atomic_load(&s->phase) == Connected)
+                s->cb.videoFECFailure(s->cb.context);
+            return;
         case CHIAKI_EVENT_RUMBLE:
             if (s->cb.rumble && atomic_load(&s->phase) == Connected)
                 s->cb.rumble(s->cb.context, event->rumble.left, event->rumble.right);

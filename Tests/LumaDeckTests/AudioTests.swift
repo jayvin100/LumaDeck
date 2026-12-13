@@ -101,9 +101,32 @@ final class AudioTests: XCTestCase {
         XCTAssertEqual(ld_audio_push(second, input, 960), 960)
         XCTAssertEqual(ld_audio_pull(second, &output, 480), 480)
         ledger.retire(second)
+        XCTAssertEqual(ledger.totals.accepted, 1920)
+        XCTAssertEqual(ledger.totals.pulls, 4)
+        XCTAssertEqual(ledger.totals.depthSum, 480 + 0 + 0 + 480)
         XCTAssertEqual(ledger.totals.rendered, 1440)
         XCTAssertEqual(ledger.totals.dropped, 480)
         XCTAssertEqual(ledger.totals.rejected, 0)
+    }
+
+    func testPostPullDepthIncludesPrefillAndExcludesTrimsAndRejectedPushes() throws {
+        let ring = try XCTUnwrap(ld_audio_create(48000, 1))
+        defer { ld_audio_destroy(ring) }
+        let input = [Int16](repeating: 9, count: 8192)
+        var output = [Int16](repeating: 0, count: 512)
+        XCTAssertEqual(ld_audio_push(ring, input, 480), 480)
+        XCTAssertEqual(ld_audio_pull(ring, &output, 512), 0)
+        XCTAssertEqual(ld_audio_depth_sum(ring), 480)
+        XCTAssertEqual(ld_audio_push(ring, input, 2400), 2400)
+        XCTAssertEqual(ld_audio_pull(ring, &output, 512), 512)
+        XCTAssertEqual(ld_audio_trimmed(ring), 2880 - 992)
+        XCTAssertEqual(ld_audio_depth_sum(ring), 960)
+        XCTAssertEqual(ld_audio_push(ring, input, 8192), 0)
+        XCTAssertEqual(ld_audio_pull(ring, &output, 512), 0)
+        XCTAssertEqual(ld_audio_pulls(ring), 3)
+        XCTAssertEqual(ld_audio_depth_sum(ring), 960)
+        XCTAssertEqual(ld_audio_accepted(ring), 2880)
+        XCTAssertEqual(ld_audio_rejected(ring), 8192)
     }
 
     func testLongProducerStallsResumeWithoutAnEndlessTrimLoop() throws {

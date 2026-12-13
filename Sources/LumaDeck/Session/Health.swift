@@ -54,7 +54,7 @@ final class MediaHealth: @unchecked Sendable {
     private var totalVideoBytes = 0
     private var bytes = 0
     private var intervalStart: Double?
-    private var lostFrames = 0, recoveredFrames = 0
+    private var lostFrames = 0, recoveredFrames = 0, fecFailures = 0
 
     // Compressed video delivered by the library, including parameter sets.
     // This excludes audio, FEC, protocol headers and missing payloads.
@@ -70,8 +70,10 @@ final class MediaHealth: @unchecked Sendable {
         }
     }
 
-    func videoTotals() -> (bytes: Int, lost: Int, recovered: Int) {
-        lock.withLock { (totalVideoBytes, lostFrames, recoveredFrames) }
+    func videoFECFailure() { lock.withLock { fecFailures += 1 } }
+
+    func videoTotals() -> (bytes: Int, lost: Int, recovered: Int, fecFailures: Int) {
+        lock.withLock { (totalVideoBytes, lostFrames, recoveredFrames, fecFailures) }
     }
 
     func videoSample(_ now: Double) -> (mbps: Double?, lost: Int, recovered: Int) {

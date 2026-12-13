@@ -24,6 +24,11 @@ uint64_t ld_audio_underruns(const LDAudio *stream);
 // Dropped includes both rejected pushes and stale frames trimmed on pull.
 uint64_t ld_audio_dropped(const LDAudio *stream);
 uint64_t ld_audio_rejected(const LDAudio *stream);
+uint64_t ld_audio_accepted(const LDAudio *stream);
+// Sum of remaining frames at each pull, after trims and consumption.
+// The counters are sampled independently while a device is running.
+uint64_t ld_audio_pulls(const LDAudio *stream);
+uint64_t ld_audio_depth_sum(const LDAudio *stream);
 uint64_t ld_audio_trimmed(const LDAudio *stream);
 // Frames of silence inserted for startup, starvation or recovery.
 uint64_t ld_audio_padding(const LDAudio *stream);

@@ -42,3 +42,29 @@ struct Timing {
                 p95: percentile(95), p99: percentile(99))
     }
 }
+
+/// Compare with an ideal 120 Hz clock. This cannot identify the panel's
+/// actual refresh rate. The six bins partition the positive timing samples.
+struct Grid120Hz: Encodable {
+    private(set) var one = 0, two = 0, three = 0, four = 0, fiveOrMore = 0, offGrid = 0
+    private(set) var over26ms = 0
+    var count: Int { one + two + three + four + fiveOrMore + offGrid }
+
+    mutating func add(_ ms: Double) {
+        guard ms.isFinite, ms > 0, ms < 86_400_000 else { return }
+        if ms > 26 { over26ms += 1 }
+        let step = 1000.0 / 120
+        let periods = (ms / step).rounded()
+        guard periods >= 1, abs(ms - periods * step) <= 0.5 else {
+            offGrid += 1
+            return
+        }
+        switch Int(periods) {
+        case 1: one += 1
+        case 2: two += 1
+        case 3: three += 1
+        case 4: four += 1
+        default: fiveOrMore += 1
+        }
+    }
+}

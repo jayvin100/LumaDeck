@@ -20,7 +20,7 @@ struct LDAudio {
     int16_t previous[2];
     bool playing, clock_valid;
     double next_sample;
-    _Atomic uint64_t clock_jumps;
+    _Atomic uint64_t clock_jumps, pulls, depth_sum;
     int16_t samples[capacity * 2];
 };
 
@@ -108,6 +108,10 @@ uint32_t ld_audio_pull(LDAudio *s, int16_t *output, uint32_t frames)
             s->primed = false;
         }
     }
+    // Measure remaining frames against this pull's snapshot. A concurrent
+    // producer may already have added more. No locks or callback allocations.
+    atomic_fetch_add_explicit(&s->depth_sum, available - count, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->pulls, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&s->rendered, count, memory_order_relaxed);
     atomic_store_explicit(&s->read, r + count, memory_order_release);
     return count;
@@ -120,6 +124,21 @@ uint32_t ld_audio_queued(const LDAudio *s)
     const uint64_t r = atomic_load_explicit(&s->read, memory_order_acquire);
     const uint64_t w = atomic_load_explicit(&s->written, memory_order_acquire);
     return w - r < capacity ? (uint32_t)(w - r) : capacity;
+}
+
+uint64_t ld_audio_accepted(const LDAudio *s)
+{
+    return atomic_load_explicit(&s->written, memory_order_relaxed);
+}
+
+uint64_t ld_audio_pulls(const LDAudio *s)
+{
+    return atomic_load_explicit(&s->pulls, memory_order_relaxed);
+}
+
+uint64_t ld_audio_depth_sum(const LDAudio *s)
+{
+    return atomic_load_explicit(&s->depth_sum, memory_order_relaxed);
 }
 
 uint64_t ld_audio_rejected(const LDAudio *s)

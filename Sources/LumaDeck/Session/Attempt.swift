@@ -52,6 +52,7 @@ final class Attempt: @unchecked Sendable {
             owner.health.video(now, bytes: count, lost: lost, recovered: recovered)
             return owner.decoder.push(UnsafeRawBufferPointer(start: bytes, count: count), arrival: now)
         }
+        cb.videoFECFailure = { ptr in Attempt.owner(ptr).health.videoFECFailure() }
         cb.audioFormat = { ptr, rate, channels in Attempt.owner(ptr).sound.configure(rate: rate, channels: channels) }
         cb.audio = { ptr, pcm, frames in
             if let pcm {
