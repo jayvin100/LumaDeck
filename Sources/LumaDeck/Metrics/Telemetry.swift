@@ -79,6 +79,10 @@ final class Telemetry: @unchecked Sendable {
         }
 
         mutating func observe(_ event: FrameEvent, sequence: UInt64, arrival: Double) {
+            if stages != nil {
+                stages?.record(event, sequence: sequence)
+                if case .decoded = event { decodeDelay.add((CACurrentMediaTime() - arrival) * 1000) }
+            }
             switch event {
             case .received:
                 counts.received += 1
@@ -163,26 +167,74 @@ final class Telemetry: @unchecked Sendable {
 
     static let trialDuration = 60.0
     private var trial: Session?
+    private var recording: Session?
+    private var previous: Session?
+
+    private func section(at now: Double) -> Session {
+        var part = Session(generation: session.generation, quality: session.requested, now: now)
+        part.stages = Stages()
+        return part
+    }
+
+    private static func snapshot(_ t: Session) -> Window {
+        let stages = t.stages!
+        return Window(counts: t.counts, drawableWaitMS: stages.waits.summary,
+                      gpuEndToDisplayMS: stages.postGPU.summary, gpuMS: t.gpu.summary,
+                      arrivalToPresentationMS: t.latency.summary, presentationIntervalMS: t.cadence.summary,
+                      inputIntervalMS: t.inputIntervals.summary, arrivalToDecodedMS: t.decodeDelay.summary)
+    }
+
+    // The current section starts immediately, even while callbacks for the
+    // preceding minute are draining. The lock is shared with frame admission.
+    func openSection(clock: () -> Double = CACurrentMediaTime) -> Double {
+        lock.withLock {
+            precondition(previous == nil)
+            let boundary = clock()
+            previous = recording
+            recording = section(at: boundary)
+            if let previous {
+                recording?.priorInput = previous.priorInput
+                recording?.lastArrival = previous.lastArrival
+                recording?.lastPresented = previous.lastPresented
+                recording?.lastSource = previous.lastSource
+            }
+            return boundary
+        }
+    }
+
+    func drainSection(force: Bool) -> Window? {
+        let closed: Session? = lock.withLock {
+            guard let pending = previous, force || pending.counts.settled else { return nil }
+            previous = nil
+            return pending
+        }
+        return closed.map(Self.snapshot)
+    }
+
+    func closeSection(clock: () -> Double = CACurrentMediaTime) -> (Double, Window)? {
+        let closed: (Double, Session)? = lock.withLock {
+            guard let active = recording else { return nil }
+            recording = nil
+            return (clock(), active)
+        }
+        return closed.map { ($0.0, Self.snapshot($0.1)) }
+    }
 
     @discardableResult
     func beginTrial(clock: () -> Double = CACurrentMediaTime) -> Double {
         lock.withLock {
             let start = clock()
-            trial = Session(generation: session.generation, quality: session.requested, now: start)
-            trial?.stages = Stages()
+            trial = section(at: start)
             return start
         }
     }
 
     func finishTrial(requireSettled: Bool = false) -> Window? {
         lock.withLock {
-            guard let t = trial, let stages = t.stages else { return nil }
+            guard let t = trial else { return nil }
             if requireSettled && !t.counts.settled { return nil }
             trial = nil
-            return Window(counts: t.counts, drawableWaitMS: stages.waits.summary,
-                          gpuEndToDisplayMS: stages.postGPU.summary, gpuMS: t.gpu.summary, arrivalToPresentationMS: t.latency.summary,
-                          presentationIntervalMS: t.cadence.summary, inputIntervalMS: t.inputIntervals.summary,
-                          arrivalToDecodedMS: t.decodeDelay.summary)
+            return Self.snapshot(t)
         }
     }
 
@@ -208,6 +260,8 @@ final class Telemetry: @unchecked Sendable {
         lock.withLock {
             let now = CACurrentMediaTime()
             trial = nil
+            previous = nil
+            recording = nil
             earliestArrival = rejectEarlier ? now : 0
             session = Session(generation: generation, quality: quality, now: now)
         }
@@ -219,8 +273,22 @@ final class Telemetry: @unchecked Sendable {
             session.observe(event, sequence: sequence, arrival: arrival)
             if let start = trial?.start, arrival >= start, arrival < start + Self.trialDuration {
                 trial?.observe(event, sequence: sequence, arrival: arrival)
-                trial?.stages?.record(event, sequence: sequence)
-                if case .decoded = event { trial?.decodeDelay.add((CACurrentMediaTime() - arrival) * 1000) }
+            }
+            guard let boundary = recording?.start else { return }
+            if arrival >= boundary {
+                recording?.observe(event, sequence: sequence, arrival: arrival)
+            } else if let start = previous?.start, arrival >= start {
+                previous?.observe(event, sequence: sequence, arrival: arrival)
+                // Count the cross-boundary interval once, even when the last
+                // old presentation completes just after the new minute starts.
+                if case .presented = event, recording?.counts.presented == 0 {
+                    recording?.lastArrival = previous!.lastArrival
+                    recording?.lastPresented = previous!.lastPresented
+                    recording?.lastSource = previous!.lastSource
+                }
+                if case .received = event, recording?.counts.received == 0 {
+                    recording?.priorInput = previous!.priorInput
+                }
             }
         }
     }

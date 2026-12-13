@@ -50,6 +50,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     private let badge = NSTextField(labelWithString: "")
     private let overlay = NSTextField(labelWithString: "")
     private var measureItem: NSMenuItem?
+    private var recordingItem: NSMenuItem?
     private var transitioning = false
     private var pendingFullscreen: Bool?
     var expectsPresentation: Bool {
@@ -157,6 +158,10 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
 
     func askLogin() { model.prompt = .login }
     func dismissLogin() { if model.prompt == .login { model.prompt = nil } }
+    func recordingStatus(_ title: String) {
+        if recordingItem?.title != title { recordingItem?.title = title }
+    }
+
     func trialBadge(_ text: String?) {
         badge.stringValue = text.map { "   " + $0 + "   " } ?? ""
         measureItem?.title = text ?? "Measure 60 Seconds of Playback"
@@ -228,6 +233,8 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         }
         let video = menu("Video")
         action(video, "Show Diagnostics", #selector(toggleDiagnostics(_:)), "i")
+        recordingItem = video.addItem(withTitle: "Live playback statistics save automatically",
+                                      action: nil, keyEquivalent: "")
         measureItem = action(video, "Measure 60 Seconds of Playback", #selector(measurePlayback), "b")
         video.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
             .keyEquivalentModifierMask = [.command, .control]

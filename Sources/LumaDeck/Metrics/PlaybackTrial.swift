@@ -1,6 +1,6 @@
 import Foundation
 
-/// Only an explicit menu action starts collection. The local reports
+/// Manual trials and continuous live sections share one report format. They
 /// contain aggregate delivery and hardware counters, never media or inputs.
 struct PlaybackTrial {
     struct Counters {
@@ -96,9 +96,13 @@ struct PlaybackTrial {
     private var lowRate: Double?, highRate: Double?, rateSamples = 0
 
     init(now: Double, attempt: Attempt?) {
+        self.init(now: now, live: attempt != nil, first: Counters(attempt))
+    }
+
+    init(now: Double, live: Bool, first: Counters) {
         start = now
-        live = attempt != nil
-        first = Counters(attempt)
+        self.live = live
+        self.first = first
         lastRateTime = now
         lastRateBytes = first.bytes
         low = first.queued
@@ -124,7 +128,10 @@ struct PlaybackTrial {
     }
 
     func report(now: Double, attempt: Attempt?, video: Telemetry.Window) -> Report {
-        let end = Counters(attempt)
+        report(now: now, end: Counters(attempt), video: video, duration: Telemetry.trialDuration)
+    }
+
+    func report(now: Double, end: Counters, video: Telemetry.Window, duration: Double) -> Report {
         let elapsed = max(now - start, 0.001)
         func delta(_ key: KeyPath<AudioAccounting.Totals, UInt64>) -> UInt64 {
             let value = end.audio[keyPath: key]
@@ -132,7 +139,7 @@ struct PlaybackTrial {
         }
         let cores = end.cpu.flatMap { final in first.cpu.map { (final - $0) / elapsed } }
         return Report(build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "development",
-                      live: live, settled: video.counts.settled, videoSeconds: Telemetry.trialDuration, counterSeconds: elapsed, video: video,
+                      live: live, settled: video.counts.settled, videoSeconds: duration, counterSeconds: elapsed, video: video,
                       videoMbps: live ? Double(end.bytes - first.bytes) * 8e-6 / elapsed : nil,
                       minSampleMbps: lowRate, maxSampleMbps: highRate, bitrateSamples: rateSamples,
                       lost: end.lost - first.lost, recovered: end.recovered - first.recovered,

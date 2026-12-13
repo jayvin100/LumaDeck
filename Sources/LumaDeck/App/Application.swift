@@ -42,6 +42,7 @@ final class Application: NSObject, NSApplicationDelegate {
     private var wakeCheck = WakeCheck()
     private var authorizedCheckQuit = false
     private var trial: PlaybackTrial?
+    private lazy var recorder = PlaybackRecorder(telemetry: telemetry)
     private var firstFrame = FirstFrame()
     private var delivery = DisplayHealth()
     private var reportTimings = false
@@ -127,7 +128,10 @@ final class Application: NSObject, NSApplicationDelegate {
         terminating = true
         cancelSetup()
         replay?.cancel()
-        guard machine.isBusy else { return .terminateNow }
+        guard machine.isBusy else {
+            recorder.archive.flush()
+            return .terminateNow
+        }
         let stale = attempt?.health.stale(CACurrentMediaTime()) == true
         let mayRest = explicitQuit && !sleeping && !stale && (!validation || authorizedCheckQuit)
         handle(mayRest ? .quit : .terminate)
@@ -297,6 +301,7 @@ final class Application: NSObject, NSApplicationDelegate {
             case .stop(let id, let rest):
                 let session = attempt
                 controller.stop()
+                finishRecording()
                 attempt = nil
                 wakeCheck = WakeCheck()
                 authorizedCheckQuit = false
@@ -320,7 +325,11 @@ final class Application: NSObject, NSApplicationDelegate {
                 home("Connection unavailable. Retrying in \(Int(delay)) s…")
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.handle(.retry(id)) }
             case .exit:
-                DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) }
+                let archive = recorder.archive
+                work.async {
+                    archive.flush()
+                    DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) }
+                }
             }
         }
     }
@@ -338,7 +347,7 @@ final class Application: NSObject, NSApplicationDelegate {
             if validation { wakeCheck.connected(id, at: now) }
             handle(.connected(id))
             if validation { Self.note("Connected with controller input disabled.") }
-            else { controller.start() }
+            else { controller.start(); startRecording() }
             reconcileVideo()
         case .pin:
             if validation { Self.note("Console requires local PIN entry.") }
@@ -352,13 +361,14 @@ final class Application: NSObject, NSApplicationDelegate {
             }
         case .restricted(let value):
             guard restricted != value else { return }
-            if value { cancelTrial() }
+            if value { finishRecording(); cancelTrial() }
             restricted = value
             decoded = false
             let now = CACurrentMediaTime()
             firstFrame.reset(since: value ? .infinity : now)
             delivery.reset(now)
             attempt?.health.reset(now)
+            if !value { startRecording() }
             reconcileVideo()
         case .waking:
             if validation {
@@ -441,6 +451,19 @@ final class Application: NSObject, NSApplicationDelegate {
         restricted = false
     }
 
+    private func startRecording() {
+        guard !offline, !validation, !terminating, !restricted, machine.isConnected,
+              let attempt, replay == nil else { return }
+        recorder.start(attempt: attempt)
+        shell.recordingStatus(recorder.menuTitle)
+    }
+
+    private func finishRecording() {
+        guard recorder.active else { return }
+        recorder.stop(attempt: attempt)
+        shell.recordingStatus(recorder.menuTitle)
+    }
+
     private func beginTrial() {
         guard !automated, !validation, !restricted, decoded, trial == nil,
               machine.isConnected || replay != nil else { return }
@@ -495,6 +518,8 @@ final class Application: NSObject, NSApplicationDelegate {
     }
 
     private func tick() {
+        if recorder.active { recorder.tick(attempt: attempt, visible: shell.expectsPresentation) }
+        if !offline && !validation { shell.recordingStatus(recorder.menuTitle) }
         guard attempt != nil || replay != nil else { return }
         let now = CACurrentMediaTime()
         if let attempt, machine.isConnected, !restricted, attempt.health.stale(now) || attempt.health.frozen(now) {
