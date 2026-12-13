@@ -46,6 +46,9 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     private let window: NSWindow
     private let surface: VideoSurface
     var layer: CAMetalLayer { surface.metalLayer }
+    #if LUMADECK_LAB
+    var labSurface: NSView { surface }
+    #endif
     private let model = LobbyState()
     private let home: NSHostingView<Lobby>
     private let badge = NSTextField(labelWithString: "")

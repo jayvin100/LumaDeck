@@ -30,7 +30,7 @@ final class Delivery: @unchecked Sendable {
             let first = i < warmup ? 0 : warmup
             let origin = slots[first].arrival
             guard origin > 0, slots[i].arrival > 0, !slots[i].targeted else { stop("Invalid target") }
-            let time = origin + Double(i - first) / 60 + delayMS / 1000
+            let time = origin + profile.nominal(at: i, anchoredAt: first) + delayMS / 1000
             slots[i].targeted = true
             slots[i].lateTarget = now >= time
             return time
@@ -74,6 +74,7 @@ final class Delivery: @unchecked Sendable {
         let due, presented, replaced, skipped, withinOnePeriod, within25ms, withinTwoPeriods, gapsOver25ms: Int
         let rejected, targeted, lateTargets, scheduledOnePeriod, scheduled25ms, scheduledTwoPeriods: Int
         let inputFPS, firstArrival, lastArrival, maxSourceLatenessMS, maxProfileErrorMS: Double
+        let displayGrid120Hz, postGPUGrid120Hz: Grid120Hz
         let drawableWaitMS, replacedDrawableWaitMS, gpuEndToDisplayMS: Timing.Summary
         let gpuMS, discardedGPUMS, latencyMS, intervalMS, inputIntervalMS: Timing.Summary
     }
@@ -101,12 +102,32 @@ final class Delivery: @unchecked Sendable {
         guard let s = test.report(), s.due == 5, s.presented == 2, s.gpuMS.count == 3,
               s.drawableWaitMS.count == 3, s.drawableWaitMS.mean == 2, s.gpuEndToDisplayMS.count == 2,
               s.replacedDrawableWaitMS.count == 1, s.replacedDrawableWaitMS.mean == 17,
+              s.displayGrid120Hz.count == 1, s.displayGrid120Hz.over26ms == 1,
+              s.postGPUGrid120Hz.offGrid == 2, s.postGPUGrid120Hz.count == s.gpuEndToDisplayMS.count,
               abs((s.gpuEndToDisplayMS.mean ?? 0) - 4) < 0.001,
               s.rejected == 1, s.targeted == 3, s.lateTargets == 1, s.inputIntervalMS.count == 4,
               s.discardedGPUMS.mean == 4.5, s.scheduled25ms == 1, s.within25ms == 2,
               s.skipped == 1, s.replaced == 1, s.withinOnePeriod == 2, s.withinTwoPeriods == 2,
               s.scheduledOnePeriod == 1, s.scheduledTwoPeriods == 1, s.gapsOver25ms == 1,
               abs(s.maxSourceLatenessMS - 30) < 0.001, abs(s.maxProfileErrorMS - 30) < 0.001 else { stop("Frame accounting self-test failed") }
+
+        let profile = Profile.jitter5994
+        let replay = Delivery(warmup: 120, count: profile.measuredCount, profile: profile)
+        for i in 0..<(120 + profile.measuredCount) {
+            let seq = UInt64(i + 1)
+            let arrival = 100 + Double(profile.deadlineNS(at: i)) / 1e9
+            let shown = 100 + Double(i) * 1001 / 60000 + 0.012
+            replay.record(.received, seq, arrival)
+            replay.record(.decoded, seq, arrival)
+            let target = replay.target(seq, delayMS: 12, now: arrival + 0.002)
+            guard abs(target - shown) < 2e-9 else { stop("Fractional target drift") }
+            replay.record(.submitted, seq, arrival)
+            replay.record(.completed(gpuMS: 3, waitMS: 1, gpuEnd: arrival + 0.005), seq, arrival)
+            replay.record(.presented(at: shown), seq, arrival)
+        }
+        guard let long = replay.report(), long.scheduledOnePeriod == 2160, long.withinOnePeriod == 2160,
+              long.displayGrid120Hz.two == 2159, long.maxProfileErrorMS < 1e-6,
+              abs(long.maxSourceLatenessMS - 6) < 1e-6 else { stop("Fractional accounting self-test failed") }
     }
 
     func report() -> Report? {
@@ -124,13 +145,14 @@ final class Delivery: @unchecked Sendable {
             var gpu = Timing(), latency = Timing(), intervals = Timing()
             var discarded = Timing(), inputIntervals = Timing()
             var waits = Timing(), replacementWaits = Timing(), postGPU = Timing()
+            var displayGrid = Grid120Hz(), postGPUGrid = Grid120Hz()
             var previous = 0.0, fast = 0, middle = 0, two = 0, gaps = 0
             let start = frames.first!.arrival
             var scheduledFast = 0, scheduledMiddle = 0, scheduledTwo = 0, lateness = 0.0
             var lastInput = start, profileError = 0.0
             for (offset, f) in frames.enumerated() {
-                // Compare both nominal 60 Hz and the deliberately delayed profile.
-                let nominal = start + Double(offset) / 60
+                // Compare the source clock and the deliberately delayed profile.
+                let nominal = start + profile.nominal(at: warmup + offset, anchoredAt: warmup)
                 let requested = profile.deadlineNS(at: warmup + offset) - profile.deadlineNS(at: warmup)
                 profileError = max(profileError, abs(f.arrival - start - Double(requested) / 1e9))
                 lateness = max(lateness, f.arrival - nominal)
@@ -146,18 +168,23 @@ final class Delivery: @unchecked Sendable {
                 }
                 if f.discardedGPU > 0 { discarded.add(f.discardedGPU) }
                 if f.shown == 0 { continue }
-                if f.gpuEnd > 0 { postGPU.add(1000 * (f.shown - f.gpuEnd)) }
-                if f.shown <= nominal + 1.0 / 60 { scheduledFast += 1 }
+                if f.gpuEnd > 0 {
+                    let ms = 1000 * (f.shown - f.gpuEnd)
+                    postGPU.add(ms)
+                    postGPUGrid.add(ms)
+                }
+                if f.shown <= nominal + profile.period { scheduledFast += 1 }
                 if f.shown <= nominal + 0.025 { scheduledMiddle += 1 }
-                if f.shown <= nominal + 2.0 / 60 { scheduledTwo += 1 }
+                if f.shown <= nominal + 2 * profile.period { scheduledTwo += 1 }
                 let delay = f.shown - f.arrival
-                if delay <= 1.0 / 60 { fast += 1 }
+                if delay <= profile.period { fast += 1 }
                 if delay <= 0.025 { middle += 1 }
-                if delay <= 2.0 / 60 { two += 1 }
+                if delay <= 2 * profile.period { two += 1 }
                 latency.add(delay * 1000)
                 guard f.shown > previous else { stop("Nonmonotonic presentation time in source order") }
                 if previous > 0 {
                     intervals.add(1000 * (f.shown - previous))
+                    displayGrid.add(1000 * (f.shown - previous))
                     if f.shown - previous > 0.025 { gaps += 1 }
                 }
                 previous = f.shown
@@ -172,6 +199,7 @@ final class Delivery: @unchecked Sendable {
                           inputFPS: Double(frames.count - 1) / (frames.last!.arrival - start),
                           firstArrival: start, lastArrival: frames.last!.arrival, maxSourceLatenessMS: 1000 * lateness,
                           maxProfileErrorMS: 1000 * profileError,
+                          displayGrid120Hz: displayGrid, postGPUGrid120Hz: postGPUGrid,
                           drawableWaitMS: waits.summary, replacedDrawableWaitMS: replacementWaits.summary,
                           gpuEndToDisplayMS: postGPU.summary,
                           gpuMS: gpu.summary, discardedGPUMS: discarded.summary, latencyMS: latency.summary,

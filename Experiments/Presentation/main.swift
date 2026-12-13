@@ -71,6 +71,12 @@ struct Load: Encodable {
 
 @MainActor
 final class DisplayTrial: NSObject, NSApplicationDelegate {
+    private let setup: DisplaySetup
+    private var shell: Shell?
+    private var extent = CGSize.zero
+
+    init(_ setup: DisplaySetup) { self.setup = setup }
+
     var window: NSWindow!
     var feed: Feed!
     var link: CADisplayLink?
@@ -83,16 +89,57 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
     var observedWindow = false
     var player: Replay!
     var trial: Trial!
+    private var mode: Quality!
     let args = CommandLine.arguments
-    let warmup = 120, count = 600
+    let warmup = 120
     var bench: Bool { args[1] == "bench" }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let trial = Trial(args), args[1] == "verify" || (bench && ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1"),
               let mode = Quality(rawValue: Challenger(rawValue: args[2]) == nil ? args[2] : "Direct") else { stop("Use run.sh with a supported mode") }
         self.trial = trial
+        self.mode = mode
         Trial.verify()
         Delivery.verifyAccounting()
+        if setup.fullscreen {
+            let shell = Shell()
+            self.shell = shell
+            layer = shell.layer
+            guard let window = shell.labSurface.window else { stop("Missing playback window") }
+            self.window = window
+            shell.onQuit = { stop("Trial cancelled") }
+            shell.onDisconnect = shell.onQuit
+            shell.onShowDiagnostics = { stop("Overlay changed during trial") }
+            shell.showHome("Preparing offline playback…", paired: false, busy: true)
+            NotificationCenter.default.addObserver(self, selector: #selector(enteredFullscreen),
+                name: NSWindow.didEnterFullScreenNotification, object: window)
+            NotificationCenter.default.addObserver(self, selector: #selector(leavingFullscreen),
+                name: NSWindow.willExitFullScreenNotification, object: window)
+            shell.show()
+            DispatchQueue.main.async { shell.showVideo(fullscreen: true) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [self] in
+                if extent == .zero { stop("Fullscreen transition did not finish") }
+            }
+        } else {
+            start(view: borderlessView())
+        }
+    }
+
+    @objc private func enteredFullscreen(_ notification: Notification) {
+        // Run after the delegate has cleared the transition flag and AppKit
+        // has updated the backing size. The warmup starts only after this.
+        DispatchQueue.main.async { [self] in
+            guard let shell, shell.expectsPresentation, NSApp.isActive,
+                  window.styleMask.contains(.fullScreen), extent == .zero
+            else { stop("Inactive fullscreen playback window") }
+            shell.labSurface.layoutSubtreeIfNeeded()
+            start(view: shell.labSurface)
+        }
+    }
+
+    @objc private func leavingFullscreen(_ notification: Notification) { stop("Exited fullscreen during trial") }
+
+    private func borderlessView() -> NSView {
         guard let screen = NSScreen.main else { stop("Display unavailable") }
         window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.ignoresMouseEvents = true
@@ -130,10 +177,13 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         view.wantsLayer = true
         layer.contentsScale = window.backingScaleFactor
         layer.drawableSize = view.convertToBacking(view.bounds).integral.size
-        guard layer.drawableSize == CGSize(width: 3024, height: 1964) else {
-            stop("Expected the built-in 3024×1964 backing extent")
-        }
-        let n = bench ? count : 120
+        return view
+    }
+
+    private func start(view: NSView) {
+        extent = layer.drawableSize
+        guard setup.accepts(extent), let trial else { stop("Expected a 3024×1701 active image") }
+        let n = bench ? trial.profile.measuredCount : 120
         let delivery = Delivery(warmup: warmup, count: n, profile: trial.profile)
         let measure: Measure = { event, sequence, arrival, _ in delivery.record(event, sequence, arrival) }
         do {
@@ -163,15 +213,21 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             let decoder = VideoDecoder(generation: 1, measure: measure, output: { source.offer($0) },
                                        failure: { stop($0) })
             let input = DecoderInput(decoder, count: warmup + n, profile: trial.profile)
-            window.orderFrontRegardless()
-            activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled, .latencyCritical],
-                                                            reason: "Offline presentation experiment")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { stop("Presentation timeout") }
+            if !setup.fullscreen { window.orderFrontRegardless() }
+            var options: ProcessInfo.ActivityOptions = [.userInitiated, .idleDisplaySleepDisabled]
+            if setup.latencyCritical { options.insert(.latencyCritical) }
+            activity = ProcessInfo.processInfo.beginActivity(options: options, reason: "Offline presentation experiment")
+            let timeout = 15 + Double(warmup + n) * trial.profile.period
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { stop("Presentation timeout") }
             renderer.prepare(mode) { [self] in
                 MainActor.assumeIsolated {
                     self.observedWindow = true
-                    NotificationCenter.default.addObserver(self, selector: #selector(self.checkWindow),
+                    NotificationCenter.default.addObserver(self, selector: #selector(self.windowChanged(_:)),
                         name: NSWindow.didChangeOcclusionStateNotification, object: self.window)
+                    if setup.fullscreen {
+                        NotificationCenter.default.addObserver(self, selector: #selector(windowChanged(_:)),
+                            name: NSApplication.didResignActiveNotification, object: NSApp)
+                    }
                     self.sample()
                     input.start(self.player) {
                         DispatchQueue.main.async { self.finish() }
@@ -181,8 +237,16 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         } catch { stop("Display setup failed \(error)") }
     }
 
-    @objc func checkWindow() {
-        if observedWindow && !window.occlusionState.contains(.visible) { stop("Window obscured") }
+    @objc private func windowChanged(_ notification: Notification) { checkWindow() }
+
+    private func checkWindow() {
+        guard observedWindow else { return }
+        guard window.occlusionState.contains(.visible), layer.drawableSize == extent else {
+            stop("Window obscured or resized")
+        }
+        if setup.fullscreen && (!NSApp.isActive || shell?.expectsPresentation != true || !window.styleMask.contains(.fullScreen)) {
+            stop("Inactive fullscreen playback window")
+        }
     }
 
     @objc func onDisplay(_ sender: CADisplayLink) {
@@ -191,7 +255,12 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
     }
 
     func sample() {
-        badge?.stringValue = String(format: "   Offline · %02d s   ", samples.count)
+        checkWindow()
+        if badgeLayout {
+            let label = String(format: "Offline · %02d s", samples.count)
+            shell?.trialBadge(label)
+            badge?.stringValue = "   " + label + "   "
+        }
         samples.append(Load())
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.sample() }
     }
@@ -200,7 +269,8 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         let mode, schedule, profile: String
         let targetDelayMS, minimumMS: Double?
         let counts: Delivery.Report
-        let badgeLayout: Bool
+        let badgeLayout, fullscreen, latencyCritical: Bool
+        let drawableWidth, drawableHeight: Int
         let callbacks, drawableCount: Int
         let linkPeriodMS: Timing.Summary
         let samples: [Load]
@@ -214,8 +284,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         link?.invalidate()
         guard report.targeted == (trial.schedule.timed ? report.presented + report.skipped : 0)
         else { stop("Target accounting mismatch") }
-        guard layer.drawableSize == CGSize(width: 3024, height: 1964),
-              window.occlusionState.contains(.visible) else { stop("Window hidden or resized") }
+        checkWindow()
         if bench {
             let span = report.firstArrival...report.lastArrival
             let activeTicks = ticks.filter { span.contains($0.time) }
@@ -225,7 +294,9 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             guard !trial.schedule.doubleBuffered || layer.maximumDrawableCount == 2 else { stop("Drawable limit changed") }
             let result = Result(mode: args[2], schedule: args[3], profile: trial.profile.rawValue,
                                 targetDelayMS: trial.targetDelayMS, minimumMS: trial.minimumMS, counts: report,
-                                badgeLayout: badgeLayout, callbacks: activeTicks.count, drawableCount: layer.maximumDrawableCount,
+                                badgeLayout: badgeLayout, fullscreen: setup.fullscreen, latencyCritical: setup.latencyCritical,
+                                drawableWidth: Int(extent.width), drawableHeight: Int(extent.height),
+                                callbacks: activeTicks.count, drawableCount: layer.maximumDrawableCount,
                                 linkPeriodMS: linkPeriod.summary,
                                 samples: samples.filter { span.contains($0.seconds) })
             let encoder = JSONEncoder()
@@ -233,7 +304,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             guard let data = try? encoder.encode(result) else { stop("Encoding failed") }
             print(String(decoding: data, as: UTF8.self))
         } else {
-            print("Verified \(args[2]) \(args[3]) \(trial.profile.rawValue) callback accounting on a 3024×1964 drawable.")
+            print("Verified \(args[2]) \(args[3]) \(trial.profile.rawValue) callback accounting on a \(Int(extent.width))×\(Int(extent.height)) drawable, fullscreen \(setup.fullscreen).")
         }
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         exit(0)
@@ -249,8 +320,9 @@ if CommandLine.arguments.dropFirst() == ["test"] {
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
-    let trial = DisplayTrial()
+    guard let setup = DisplaySetup(ProcessInfo.processInfo.environment) else { stop("Invalid lab display settings") }
+    app.setActivationPolicy(setup.fullscreen ? .regular : .accessory)
+    let trial = DisplayTrial(setup)
     app.delegate = trial
     withExtendedLifetime(trial) { app.run() }
 }
