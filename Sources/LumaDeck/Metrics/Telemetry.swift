@@ -9,6 +9,7 @@ final class Telemetry: @unchecked Sendable {
         var submitted = 0, completed = 0, presented = 0, skipped = 0, failed = 0, reused = 0
         var withinOnePeriod = 0, within25ms = 0, withinTwoPeriods = 0
         var gpuTimeUnavailable = 0, outOfOrderPresentation = 0, gapsOver25ms = 0
+        var inputGapsOver25ms = 0, inputPairsUnder8ms = 0, replacedAfterWait = 0
         var settled: Bool {
             failed == 0 && rejected == 0 && received > 0 && received == decoded &&
             decoded == submitted + replaced && submitted == completed && submitted == presented + skipped
@@ -33,7 +34,7 @@ final class Telemetry: @unchecked Sendable {
         var counts = Counts()
         var gpu = Timing(), latency = Timing(), cadence = Timing()
         var lastPresented = 0.0, lastArrival = 0.0
-        var priorInput = 0.0, inputIntervals = Timing()
+        var priorInput = 0.0, inputIntervals = Timing(), decodeDelay = Timing()
 
         init(generation: UInt64, quality: Quality, now: Double) {
             self.generation = generation
@@ -45,13 +46,20 @@ final class Telemetry: @unchecked Sendable {
             switch event {
             case .received:
                 counts.received += 1
-                if priorInput > 0 { inputIntervals.add((arrival - priorInput) * 1_000) }
+                if priorInput > 0 {
+                    let delta = arrival - priorInput
+                    inputIntervals.add(delta * 1_000)
+                    if delta > 0.025 { counts.inputGapsOver25ms += 1 }
+                    if delta >= 0 && delta < 0.008 { counts.inputPairsUnder8ms += 1 }
+                }
                 priorInput = arrival
             case .decoded: counts.decoded += 1
             case .rejected: counts.rejected += 1
             case .reused: counts.reused += 1
-            case .replaced:
+            case .replaced: counts.replaced += 1
+            case .replacedAfterWait:
                 counts.replaced += 1
+                counts.replacedAfterWait += 1
             case .submitted:
                 counts.submitted += 1
             case .completed(let ms):
@@ -97,7 +105,7 @@ final class Telemetry: @unchecked Sendable {
     // The ordinary diagnostics and watchdog continue uninterrupted.
     struct Window: Encodable {
         let counts: Counts
-        let gpuMS, arrivalToPresentationMS, presentationIntervalMS, inputIntervalMS: Timing.Summary
+        let gpuMS, arrivalToPresentationMS, presentationIntervalMS, inputIntervalMS, arrivalToDecodedMS: Timing.Summary
     }
 
     static let trialDuration = 60.0
@@ -118,7 +126,8 @@ final class Telemetry: @unchecked Sendable {
             if requireSettled && !t.counts.settled { return nil }
             trial = nil
             return Window(counts: t.counts, gpuMS: t.gpu.summary, arrivalToPresentationMS: t.latency.summary,
-                          presentationIntervalMS: t.cadence.summary, inputIntervalMS: t.inputIntervals.summary)
+                          presentationIntervalMS: t.cadence.summary, inputIntervalMS: t.inputIntervals.summary,
+                          arrivalToDecodedMS: t.decodeDelay.summary)
         }
     }
 
@@ -155,6 +164,7 @@ final class Telemetry: @unchecked Sendable {
             session.observe(event, arrival: arrival)
             if let start = trial?.start, arrival >= start, arrival < start + Self.trialDuration {
                 trial?.observe(event, arrival: arrival)
+                if case .decoded = event { trial?.decodeDelay.add((CACurrentMediaTime() - arrival) * 1000) }
             }
         }
     }

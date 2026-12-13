@@ -46,7 +46,7 @@ final class Delivery: @unchecked Sendable {
                 guard slots[i].arrival == 0 else { stop("Duplicate arrival") }
                 slots[i].arrival = arrival
             case .decoded: slots[i].decoded = true
-            case .replaced: slots[i].replaced = true
+            case .replaced, .replacedAfterWait: slots[i].replaced = true
             case .submitted: slots[i].submitted = true
             case .completed(let ms):
                 guard ms.isFinite, ms > 0 else { stop("GPU timing unavailable") }

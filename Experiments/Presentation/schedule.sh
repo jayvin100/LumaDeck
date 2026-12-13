@@ -8,7 +8,7 @@ profile="${1:-jitter}"
 candidate="${2:-target}"
 delay="${3:-12}"
 quality="${4:-Playback}"
-case "$candidate" in link|target|split|split-target) ;; *) exit 2;; esac
+case "$candidate" in link|target|split|split-target|fresh) ;; *) exit 2;; esac
 Experiments/Presentation/run.sh build "$quality" "$candidate" "$profile" "$delay"
 test -s .build/motion.hevc || python3 Scripts/fixture.py .build/motion.hevc --motion
 shasum -a 256 .build/fixture.hevc .build/motion.hevc

@@ -1,7 +1,41 @@
+import AppKit
 import XCTest
 @testable import LumaDeck
 
 final class ApplicationTests: XCTestCase {
+    @MainActor
+    func testOfflineMenuStartsMeasurementAndExposesProgressWithoutOpeningWindow() throws {
+        let app = NSApplication.shared
+        let oldMenu = app.mainMenu
+        defer { app.mainMenu = oldMenu }
+        let shell = Shell()
+        let video = try XCTUnwrap(app.mainMenu?.item(withTitle: "Video")?.submenu)
+        let title = "Measure 60 Seconds of Playback"
+        let item = try XCTUnwrap(video.item(withTitle: title))
+        XCTAssertEqual(item.keyEquivalent, "b")
+        XCTAssertEqual(item.keyEquivalentModifierMask, [.command])
+        XCTAssertFalse(shell.validateMenuItem(item))
+        shell.showVideo(fullscreen: false)
+        XCTAssertTrue(shell.validateMenuItem(item))
+        var started = false
+        shell.onTrial = { [weak shell] in
+            started = true
+            shell?.trialBadge("Measuring · 60 s")
+        }
+        video.performActionForItem(at: video.index(of: item))
+        XCTAssertTrue(started)
+        XCTAssertEqual(item.title, "Measuring · 60 s")
+        XCTAssertFalse(shell.validateMenuItem(item))
+        for status in ["Saving results…", "Saved", "Could not save results"] {
+            shell.trialBadge(status)
+            XCTAssertEqual(item.title, status)
+            XCTAssertFalse(shell.validateMenuItem(item))
+        }
+        shell.trialBadge(nil)
+        XCTAssertEqual(item.title, title)
+        XCTAssertTrue(shell.validateMenuItem(item))
+    }
+
     func testLaunchModesFailClosedBeforePairing() {
         XCTAssertEqual(Launch([], allowMeasurement: false), .normal)
         XCTAssertEqual(Launch(["--offline"], allowMeasurement: false), .offline)

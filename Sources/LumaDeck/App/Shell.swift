@@ -49,6 +49,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     private let home: NSHostingView<Lobby>
     private let badge = NSTextField(labelWithString: "")
     private let overlay = NSTextField(labelWithString: "")
+    private var measureItem: NSMenuItem?
     private var transitioning = false
     private var pendingFullscreen: Bool?
     var expectsPresentation: Bool {
@@ -72,6 +73,8 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         window.contentMinSize = NSSize(width: 600, height: 396)
         window.collectionBehavior.insert(.fullScreenPrimary)
         let container = NSView(frame: frame)
+        // Keep HUD layers above the layer-hosted Metal surface in full screen.
+        container.wantsLayer = true
         window.contentView = container
         home.sizingOptions = []
         for view in [surface as NSView, home as NSView] {
@@ -79,6 +82,8 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
             view.autoresizingMask = [.width, .height]
             container.addSubview(view)
         }
+        overlay.wantsLayer = true
+        overlay.layer?.zPosition = 1
         overlay.isHidden = true
         overlay.isSelectable = false
         overlay.textColor = .white
@@ -95,15 +100,21 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
             overlay.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 15)
         ])
         badge.isHidden = true
-        badge.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        badge.wantsLayer = true
+        badge.layer?.zPosition = 2
+        badge.layer?.cornerRadius = 8
+        badge.layer?.masksToBounds = true
+        badge.font = .monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+        badge.alignment = .center
+        badge.cell?.usesSingleLineMode = true
         badge.textColor = .white
-        badge.backgroundColor = NSColor.black.withAlphaComponent(0.76)
+        badge.backgroundColor = NSColor(srgbRed: 0.04, green: 0.23, blue: 0.53, alpha: 0.97)
         badge.drawsBackground = true
         badge.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(badge)
         NSLayoutConstraint.activate([
-            badge.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 16),
-            badge.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16)
+            badge.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            badge.bottomAnchor.constraint(equalTo: container.safeAreaLayoutGuide.bottomAnchor, constant: -28)
         ])
         model.primary = { [weak self] in
             guard let self else { return }
@@ -147,7 +158,8 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     func askLogin() { model.prompt = .login }
     func dismissLogin() { if model.prompt == .login { model.prompt = nil } }
     func trialBadge(_ text: String?) {
-        badge.stringValue = text.map { "  " + $0 + "  " } ?? ""
+        badge.stringValue = text.map { "   " + $0 + "   " } ?? ""
+        measureItem?.title = text ?? "Measure 60 Seconds of Playback"
         badge.isHidden = text == nil
     }
     func diagnostics(_ text: String) { overlay.stringValue = text }
@@ -216,7 +228,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         }
         let video = menu("Video")
         action(video, "Show Diagnostics", #selector(toggleDiagnostics(_:)), "i")
-        action(video, "Measure 60 Seconds of Playback", #selector(measurePlayback), "b")
+        measureItem = action(video, "Measure 60 Seconds of Playback", #selector(measurePlayback), "b")
         video.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
             .keyEquivalentModifierMask = [.command, .control]
         NSApp.mainMenu = bar
@@ -226,7 +238,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(measurePlayback): return videoVisible
+        case #selector(measurePlayback): return videoVisible && badge.isHidden
         case #selector(connect): return idle && model.paired
         case #selector(pair), #selector(openReplay): return idle
         case #selector(disconnect): return videoVisible || model.busy
@@ -234,7 +246,10 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         }
     }
 
-    @objc private func measurePlayback() { onTrial() }
+    @objc private func measurePlayback() {
+        guard videoVisible, badge.isHidden else { return }
+        onTrial()
+    }
     @objc private func quit() { onQuit() }
     @objc private func disconnect() { model.prompt = nil; onDisconnect() }
     @objc private func connect() { show(); onConnect() }

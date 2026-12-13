@@ -6,6 +6,7 @@ This lab runs synthetic HEVC through Replay, VideoDecoder and the production Met
 Experiments/Presentation/run.sh test
 Experiments/Presentation/run.sh verify Playback target jitter 12
 Experiments/Presentation/run.sh verify Playback split burst
+Experiments/Presentation/run.sh verify Playback fresh paired
 LUMADECK_BENCHMARK=1 Experiments/Presentation/schedule.sh jitter target 12 Playback
 LUMADECK_BENCHMARK=1 Experiments/Presentation/schedule.sh steady split
 LUMADECK_BENCHMARK=1 Experiments/Presentation/schedule.sh burst split-target 14
@@ -19,8 +20,9 @@ LUMADECK_BENCHMARK=1 Experiments/Presentation/schedule.sh burst split-target 14
 
 - `arrival` offers each decoded frame to the latest-frame mailbox. `target` uses the same single GPU slot and calls `present(_:atTime:)` at the first compressed arrival plus source index / 60 plus a fixed 1–33 ms. Warmup and measurement anchor separately. Jitter, replacements and late targets never move that phase. `targeted` counts requests, `lateTargets` counts targets already due at the call. Only actual drawable presentation callbacks earn credit.
 - `split` commits reconstruction before requesting a drawable, then waits for both before composition. One frame still owns the GPU slot. `split-target` adds the fixed target. `gpuMS` sums both command durations for submitted frames and excludes the host wait. `discardedGPUMS` reports reconstruction work on frames replaced after the wait. Direct without an injected scaler has no reconstruction to split.
+- `fresh` keeps a frame younger than 8.33 ms if the next frame arrives during drawable acquisition. The normal latest-frame mailbox still accepts replacements. Test both latency and delivery before considering any change to playback.
 - `link` adds one pending image before the renderer and releases at most one new image per CADisplayLink tick (60–120 Hz, 120 preferred). No schedule repeats a drawable to fill gaps.
-- `steady` leaves Replay untouched. `jitter` delays compressed input by a repeating 0–6 ms sequence. `burst` delays one image by 14 ms every 30 sources, aiming for a 2.7 ms pair. The serial replay queue waits before stamping actual arrival. Check `inputIntervalMS` and `maxSourceLatenessMS` for timer overshoot and Replay rephasing.
+- `steady` leaves Replay untouched. `jitter` delays compressed input by a repeating 0–6 ms sequence. `burst` delays one image by 14 ms every 30 sources, aiming for a 2.7 ms pair. `paired` alternates 12 ms and 0 ms of delay for approximately 28.7 and 4.7 ms interarrival intervals. This is a synthetic stress case. The serial replay queue waits before stamping actual arrival. Check `inputIntervalMS` and `maxSourceLatenessMS` for timer overshoot and Replay rephasing.
 
 ## Reading results
 

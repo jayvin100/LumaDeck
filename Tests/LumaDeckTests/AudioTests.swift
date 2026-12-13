@@ -47,8 +47,63 @@ final class AudioTests: XCTestCase {
         XCTAssertEqual(ld_audio_pull(ring, &output, 256), 0)
         XCTAssertEqual(ld_audio_underruns(ring), 1)
         for _ in 0..<2 { XCTAssertEqual(ld_audio_push(ring, input, 480), 480) }
+        XCTAssertEqual(ld_audio_pull(ring, &output, 256), 0)
+        XCTAssertEqual(ld_audio_push(ring, input, 480), 480)
         XCTAssertEqual(ld_audio_pull(ring, &output, 256), 256)
+        XCTAssertEqual(ld_audio_padding(ring), 3 * 256 + 64)
         XCTAssertEqual(ld_audio_underruns(ring), 1)
+    }
+
+    func testBurstyPairsRecoverWithoutRepeatedTrimmingOrSilence() throws {
+        // Two packets every 20 ms, with a repeating 0–7 ms batch delay.
+        // An isolated late batch should not start a trim / underrun cycle.
+        for slice in [128, 256, 512] {
+            let ring = try XCTUnwrap(ld_audio_create(48000, 2))
+            defer { ld_audio_destroy(ring) }
+            let packet = [Int16](repeating: 7, count: 960)
+            var output = [Int16](repeating: -1, count: 2 * slice)
+            var pair = 0, next = 0
+            for time in stride(from: 0, to: 60 * 48000, by: slice) {
+                if next <= time {
+                    for _ in 0..<2 { XCTAssertEqual(ld_audio_push(ring, packet, 480), 480) }
+                    pair += 1
+                    next = pair * 960 + (pair * 97) % 337
+                }
+                let count = ld_audio_pull(ring, &output, UInt32(slice))
+                if time >= 48000 { XCTAssertEqual(count, UInt32(slice)) }
+            }
+            XCTAssertLessThanOrEqual(ld_audio_underruns(ring), 1)
+            XCTAssertLessThanOrEqual(ld_audio_queued(ring), 2400)
+            XCTAssertEqual(ld_audio_dropped(ring), 0)
+            XCTAssertEqual(ld_audio_padding(ring) + ld_audio_rendered(ring), UInt64(60 * 48000))
+        }
+    }
+
+    func testLatePullOfRetiringAudioUnitIsCountedOnce() throws {
+        let first = try XCTUnwrap(ld_audio_create(48000, 1))
+        let second = try XCTUnwrap(ld_audio_create(48000, 1))
+        defer { ld_audio_destroy(first); ld_audio_destroy(second) }
+        let ledger = AudioAccounting()
+        let input = [Int16](repeating: 9, count: 960)
+        var output = [Int16](repeating: 0, count: 480)
+        ledger.attach(first)
+        XCTAssertEqual(ld_audio_push(first, input, 960), 960)
+        XCTAssertEqual(ld_audio_pull(first, &output, 480), 480)
+        ledger.attach(second)
+        XCTAssertEqual(ledger.totals.rendered, 480)
+        XCTAssertEqual(ld_audio_pull(first, &output, 480), 480)
+        XCTAssertEqual(ld_audio_pull(first, &output, 480), 0)
+        XCTAssertEqual(ledger.totals.rendered, 960)
+        ledger.retire(first)
+        XCTAssertEqual(ledger.totals.rendered, 960)
+        XCTAssertEqual(ledger.totals.padding, 480)
+        XCTAssertEqual(ledger.totals.gaps, 1)
+        XCTAssertEqual(ld_audio_push(second, input, 960), 960)
+        XCTAssertEqual(ld_audio_pull(second, &output, 480), 480)
+        ledger.retire(second)
+        XCTAssertEqual(ledger.totals.rendered, 1440)
+        XCTAssertEqual(ledger.totals.dropped, 480)
+        XCTAssertEqual(ledger.totals.rejected, 0)
     }
 
     func testPacketArrivalBetweenHardwareSlices() throws {
@@ -81,6 +136,7 @@ final class AudioTests: XCTestCase {
         XCTAssertEqual(ld_audio_pull(ring, &output, 480), 0)
         XCTAssertTrue(output.allSatisfy { $0 == 0 })
         XCTAssertEqual(ld_audio_dropped(ring), 8193)
+        XCTAssertEqual(ld_audio_rejected(ring), 1)
         XCTAssertEqual(ld_audio_queued(ring), 0)
         XCTAssertEqual(ld_audio_push(ring, input, 2400), 2400)
         XCTAssertEqual(ld_audio_pull(ring, &output, 480), 480)

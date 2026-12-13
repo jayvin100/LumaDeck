@@ -18,7 +18,12 @@ uint32_t ld_audio_pull(LDAudio *stream, int16_t *output, uint32_t frames);
 // Approximate queue depth, including prefill. For diagnostics only.
 uint32_t ld_audio_queued(const LDAudio *stream);
 uint64_t ld_audio_underruns(const LDAudio *stream);
+// Dropped includes both rejected pushes and stale frames trimmed on pull.
 uint64_t ld_audio_dropped(const LDAudio *stream);
+uint64_t ld_audio_rejected(const LDAudio *stream);
+uint64_t ld_audio_trimmed(const LDAudio *stream);
+// Frames of silence inserted for startup, starvation or recovery.
+uint64_t ld_audio_padding(const LDAudio *stream);
 // Non-padding PCM frames pulled by the output consumer. Excludes discarded backlog.
 uint64_t ld_audio_rendered(const LDAudio *stream);
 

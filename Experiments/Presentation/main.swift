@@ -106,6 +106,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
                 renderer.labUpscale = try candidate.make(device)
             }
             renderer.labSplit = trial.schedule.early
+            renderer.labKeepFresh = trial.schedule == .fresh
             renderer.labDiscardedGPU = { delivery.discard($0, $1) }
             if let delay = trial.targetDelayMS {
                 renderer.labPresentationTime = { delivery.target($0, delayMS: delay, now: CACurrentMediaTime()) }

@@ -2,6 +2,51 @@ import CAudio
 import CoreAudio
 import Foundation
 
+// Both active and retiring rings remain counted until their output units
+// have stopped. This owner is independent of SoundOutput so its final release
+// on the control queue cannot invoke a synchronous stop on that same queue.
+final class AudioAccounting: @unchecked Sendable {
+    struct Totals {
+        var gaps: UInt64 = 0, dropped: UInt64 = 0, rendered: UInt64 = 0
+        var rejected: UInt64 = 0, padding: UInt64 = 0
+
+        mutating func add(_ ring: OpaquePointer) {
+            gaps += ld_audio_underruns(ring)
+            rendered += ld_audio_rendered(ring)
+            let lost = ld_audio_rejected(ring)
+            rejected += lost
+            dropped += lost + ld_audio_trimmed(ring)
+            padding += ld_audio_padding(ring)
+        }
+    }
+
+    private let lock = NSLock()
+    private var finished = Totals()
+    private var open: Set<OpaquePointer> = []
+
+    func attach(_ ring: OpaquePointer) {
+        lock.withLock { _ = open.insert(ring) }
+    }
+
+    // Caller retains the ring until this method returns, after the last pull.
+    func retire(_ ring: OpaquePointer) {
+        lock.withLock {
+            guard open.remove(ring) != nil else { return }
+            finished.add(ring)
+            // Queued PCM cannot play once this format has retired.
+            finished.dropped += UInt64(ld_audio_queued(ring))
+        }
+    }
+
+    var totals: Totals {
+        lock.withLock {
+            var all = finished
+            for ring in open { all.add(ring) }
+            return all
+        }
+    }
+}
+
 /// configure/push are serialized by the transport. stop follows transport join.
 /// Core Audio control may block, so only the dedicated queue opens devices.
 /// The render callback stays entirely in C and never takes the Swift lock.
@@ -9,38 +54,30 @@ final class SoundOutput: @unchecked Sendable {
     private let control = DispatchQueue(label: "LumaDeck.audio.control", qos: .userInitiated)
     private let lock = NSLock()
     private var stream: Stream?
-    private var priorUnderruns: UInt64 = 0
-    private var priorDrops: UInt64 = 0
-    private var priorRendered: UInt64 = 0
+    private let accounting = AudioAccounting()
+    var totals: AudioAccounting.Totals { accounting.totals }
     private var unavailable = "waiting"
 
     var status: String {
         lock.withLock { stream?.status ?? unavailable }
     }
 
-    var renderedFrames: UInt64 {
-        lock.withLock { priorRendered + (stream.map { ld_audio_rendered($0.ring) } ?? 0) }
-    }
+    var renderedFrames: UInt64 { totals.rendered }
 
     var queuedFrames: UInt32 {
         lock.withLock { stream.map { ld_audio_queued($0.ring) } ?? 0 }
     }
 
-    var underruns: UInt64 {
-        lock.withLock { priorUnderruns + (stream.map { ld_audio_underruns($0.ring) } ?? 0) }
-    }
-
-    var droppedFrames: UInt64 {
-        lock.withLock { priorDrops + (stream.map { ld_audio_dropped($0.ring) } ?? 0) }
-    }
+    var underruns: UInt64 { totals.gaps }
+    var droppedFrames: UInt64 { totals.dropped }
 
     func configure(rate: UInt32, channels: UInt32) {
         // A rejected format also detaches the old ring. The next packet may
         // have a different channel count and must never reach the old reader.
         let next = Stream(rate: rate, channels: channels, queue: control)
         let old = exchange(next, absent: "unsupported format")
-        control.async {
-            old?.close()
+        control.async { [accounting] in
+            old?.close(accounting)
             next?.open()
         }
     }
@@ -54,7 +91,7 @@ final class SoundOutput: @unchecked Sendable {
 
     func stop() {
         let old = exchange(nil, absent: "stopped")
-        control.sync { old?.close() }
+        control.sync { old?.close(accounting) }
     }
 
     deinit { stop() }
@@ -63,11 +100,7 @@ final class SoundOutput: @unchecked Sendable {
         lock.withLock {
             unavailable = absent
             let old = stream
-            if let old {
-                priorUnderruns += ld_audio_underruns(old.ring)
-                priorDrops += ld_audio_dropped(old.ring)
-                priorRendered += ld_audio_rendered(old.ring)
-            }
+            if let next { accounting.attach(next.ring) }
             stream = next
             return old
         }
@@ -127,13 +160,14 @@ final class SoundOutput: @unchecked Sendable {
             }
         }
 
-        func close() {
+        func close(_ accounting: AudioAccounting) {
             closed = true
             if let listener {
                 AudioObjectRemovePropertyListenerBlock(system, &route, queue, listener)
                 self.listener = nil
             }
             ld_audio_stop(ring)
+            accounting.retire(ring)
         }
 
         deinit { ld_audio_destroy(ring) }

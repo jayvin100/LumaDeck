@@ -22,7 +22,7 @@ struct VideoFrame: @unchecked Sendable {
     var staticHDR = StaticHDR()
 }
 enum FrameEvent: Sendable {
-    case received, decoded, replaced, rejected, submitted, completed(gpuMS: Double)
+    case received, decoded, replaced, replacedAfterWait, rejected, submitted, completed(gpuMS: Double)
     case presented(at: Double), skipped, failed, reused
 }
 typealias Measure = @Sendable (FrameEvent, UInt64, Double, UInt64) -> Void // event, sequence, arrival host time seconds, generation

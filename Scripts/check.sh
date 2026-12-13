@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 Scripts/deps.sh
 Scripts/neural.sh
 swift test -j 4
+Experiments/Audio/check.sh
 Scripts/neural.sh verify
 Experiments/Reuse/run.sh
 Experiments/Apple/run.sh verify
@@ -12,5 +13,6 @@ Experiments/Pipeline/run.sh verify Direct
 for q in Spatial Advanced Playback; do .build/offscreen/measure "$q" .build/fixture.hevc verify; done
 .build/offscreen/measure Playback .build/fixture.hevc exact
 Experiments/Presentation/run.sh build
+.build/presentation/present test
 Scripts/package.sh
 .build/LumaDeck.app/Contents/MacOS/LumaDeck --smoke .build/fixture.hevc Playback

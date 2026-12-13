@@ -13,9 +13,10 @@ struct LDAudio {
     AudioUnit unit;
     // Only the producer advances written, only the consumer advances read.
     // A release publishes completed copies to the other end of the ring.
-    _Atomic uint64_t written, read, overruns, underruns, trimmed, rendered;
+    _Atomic uint64_t written, read, overruns, underruns, trimmed, rendered, padding;
     uint64_t lastOverrun;
-    bool primed;
+    bool primed, recovering;
+    uint32_t refill;
     int16_t samples[capacity * 2];
 };
 
@@ -60,15 +61,19 @@ uint32_t ld_audio_pull(LDAudio *s, int16_t *output, uint32_t frames)
     uint32_t available = (uint32_t)(w - r);
     // A 480-frame packet cannot cover two 256-frame hardware pulls before
     // the next 10 ms packet. Keep a packet in reserve after the first pull.
-    const uint32_t reserve = s->rate / 100;
-    const uint32_t prefill = frames > capacity - reserve ? capacity : reserve + frames;
-    const uint32_t window = frames > reserve ? frames : reserve;
+    const uint32_t packet = s->rate / 100;
+    const uint32_t prefill = frames > capacity - packet ? capacity : packet + frames;
+    // Assess backlog *after* satisfying this callback. Otherwise a burst can
+    // repeatedly trigger a trim just before the next producer gap. After a
+    // starvation allow one more packet of variation until the route resets.
+    const uint32_t window = frames > packet ? frames : packet;
+    const uint64_t high = 4ull * window + frames + (s->recovering ? packet : 0);
     uint32_t skip = 0;
     if (rejected != s->lastOverrun) {
         skip = available;
         s->lastOverrun = rejected;
         s->primed = false;
-    } else if (available > 4ull * window) {
+    } else if (available >= high) {
         skip = available - prefill;
     }
     if (skip) {
@@ -76,7 +81,9 @@ uint32_t ld_audio_pull(LDAudio *s, int16_t *output, uint32_t frames)
         available -= skip;
         atomic_fetch_add_explicit(&s->trimmed, skip, memory_order_relaxed);
     }
-    if (available >= prefill) s->primed = true;
+    if (s->refill) {
+        s->refill -= frames < s->refill ? frames : s->refill;
+    } else if (available >= prefill) s->primed = true;
     uint32_t count = s->primed ? (available < frames ? available : frames) : 0;
     const uint32_t at = r % capacity;
     const uint32_t first = count < capacity - at ? count : capacity - at;
@@ -86,8 +93,14 @@ uint32_t ld_audio_pull(LDAudio *s, int16_t *output, uint32_t frames)
         memcpy(output + first * s->channels, s->samples, (count - first) * stride);
     if (count < frames) {
         memset(output + count * s->channels, 0, (frames - count) * stride);
+        atomic_fetch_add_explicit(&s->padding, frames - count, memory_order_relaxed);
         if (s->primed) {
             atomic_fetch_add_explicit(&s->underruns, 1, memory_order_relaxed);
+            // One continuous recovery interval of at least 10 ms, including
+            // this short pull. Resume on a callback boundary after prefill.
+            const uint32_t missing = frames - count;
+            s->refill = missing < packet ? packet - missing : 0;
+            s->recovering = true;
             s->primed = false;
         }
     }
@@ -103,6 +116,21 @@ uint32_t ld_audio_queued(const LDAudio *s)
     const uint64_t r = atomic_load_explicit(&s->read, memory_order_acquire);
     const uint64_t w = atomic_load_explicit(&s->written, memory_order_acquire);
     return w - r < capacity ? (uint32_t)(w - r) : capacity;
+}
+
+uint64_t ld_audio_rejected(const LDAudio *s)
+{
+    return atomic_load_explicit(&s->overruns, memory_order_relaxed);
+}
+
+uint64_t ld_audio_trimmed(const LDAudio *s)
+{
+    return atomic_load_explicit(&s->trimmed, memory_order_relaxed);
+}
+
+uint64_t ld_audio_padding(const LDAudio *s)
+{
+    return atomic_load_explicit(&s->padding, memory_order_relaxed);
 }
 
 uint64_t ld_audio_rendered(const LDAudio *s)
@@ -185,6 +213,8 @@ void ld_audio_stop(LDAudio *s)
     AudioComponentInstanceDispose(s->unit);
     s->unit = NULL;
     s->primed = false;
+    s->recovering = false;
+    s->refill = 0;
 }
 
 void ld_audio_destroy(LDAudio *s)

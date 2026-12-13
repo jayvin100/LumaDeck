@@ -13,6 +13,8 @@ final class MediaHealth: @unchecked Sendable {
     private var lastPacket: Double?
     private var lastPicture: Double?
     private var packets = 0
+    private var lastAudio: Double?
+    private var audioGapsOver25ms = 0
     private var totalVideoBytes = 0
     private var bytes = 0
     private var intervalStart: Double?
@@ -44,7 +46,16 @@ final class MediaHealth: @unchecked Sendable {
         }
     }
     var audioCallbacks: Int { lock.withLock { packets } }
-    func audio(_ now: Double) { lock.withLock { lastPacket = now; packets += 1 } }
+    var audioArrivalGaps: Int { lock.withLock { audioGapsOver25ms } }
+
+    func audio(_ now: Double) {
+        lock.withLock {
+            if let prior = lastAudio, now - prior > 0.025 { audioGapsOver25ms += 1 }
+            lastAudio = now
+            lastPacket = now
+            packets += 1
+        }
+    }
 
     func touch(_ now: Double) { lock.withLock { lastPacket = now } }
     func picture(_ now: Double) { lock.withLock { lastPicture = now } }

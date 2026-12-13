@@ -5,7 +5,8 @@ import Foundation
 struct PlaybackTrial {
     struct Counters {
         let bytes, lost, recovered: Int
-        let underruns, dropped, rendered: UInt64
+        let audio: AudioAccounting.Totals
+        let audioArrivalGaps: Int
         let queued: UInt32
         let cpu: Double?
         let peakResidentBytes: Int64?
@@ -15,9 +16,8 @@ struct PlaybackTrial {
             bytes = video?.bytes ?? 0
             lost = video?.lost ?? 0
             recovered = video?.recovered ?? 0
-            underruns = attempt?.sound.underruns ?? 0
-            dropped = attempt?.sound.droppedFrames ?? 0
-            rendered = attempt?.sound.renderedFrames ?? 0
+            audio = attempt?.sound.totals ?? .init()
+            audioArrivalGaps = attempt?.health.audioArrivalGaps ?? 0
             queued = attempt?.sound.queuedFrames ?? 0
             var usage = rusage()
             if getrusage(RUSAGE_SELF, &usage) == 0 {
@@ -36,9 +36,12 @@ struct PlaybackTrial {
         let live, settled: Bool
         let videoSeconds, counterSeconds: Double
         let video: Telemetry.Window
-        let videoMbps: Double?
+        let videoMbps, minSampleMbps, maxSampleMbps: Double?
+        let bitrateSamples: Int
         let lost, recovered: Int
         let audioGaps, audioDrops, renderedAudioFrames: UInt64
+        let audioRejectedFrames, audioPaddingFrames: UInt64
+        let audioArrivalGapsOver25ms: Int
         let minQueueFrames, maxQueueFrames: UInt32
         let cpuCores: Double?
         let processPeakBytes: Int64?
@@ -59,13 +62,29 @@ struct PlaybackTrial {
     private var low: UInt32, high: UInt32
     private var thermal = ProcessInfo.processInfo.thermalState.rawValue
     private var hidden = 0
+    private var lastRateTime: Double
+    private var lastRateBytes: Int
+    private var lowRate: Double?, highRate: Double?, rateSamples = 0
 
     init(now: Double, attempt: Attempt?) {
         start = now
         live = attempt != nil
         first = Counters(attempt)
+        lastRateTime = now
+        lastRateBytes = first.bytes
         low = first.queued
         high = first.queued
+    }
+
+    mutating func sampleRate(now: Double, bytes: Int) {
+        let interval = now - lastRateTime
+        guard interval >= 0.5 else { return }
+        defer { lastRateTime = now; lastRateBytes = bytes }
+        guard interval <= 1.5, now <= start + Telemetry.trialDuration, bytes >= lastRateBytes else { return }
+        let mbps = Double(bytes - lastRateBytes) * 8e-6 / interval
+        lowRate = min(lowRate ?? mbps, mbps)
+        highRate = max(highRate ?? mbps, mbps)
+        rateSamples += 1
     }
 
     mutating func sample(queued: UInt32, visible: Bool) {
@@ -78,14 +97,19 @@ struct PlaybackTrial {
     func report(now: Double, attempt: Attempt?, video: Telemetry.Window) -> Report {
         let end = Counters(attempt)
         let elapsed = max(now - start, 0.001)
+        func delta(_ key: KeyPath<AudioAccounting.Totals, UInt64>) -> UInt64 {
+            let value = end.audio[keyPath: key]
+            return value - min(value, first.audio[keyPath: key])
+        }
         let cores = end.cpu.flatMap { final in first.cpu.map { (final - $0) / elapsed } }
         return Report(build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "development",
                       live: live, settled: video.counts.settled, videoSeconds: Telemetry.trialDuration, counterSeconds: elapsed, video: video,
                       videoMbps: live ? Double(end.bytes - first.bytes) * 8e-6 / elapsed : nil,
+                      minSampleMbps: lowRate, maxSampleMbps: highRate, bitrateSamples: rateSamples,
                       lost: end.lost - first.lost, recovered: end.recovered - first.recovered,
-                      audioGaps: end.underruns - min(end.underruns, first.underruns),
-                      audioDrops: end.dropped - min(end.dropped, first.dropped),
-                      renderedAudioFrames: end.rendered - min(end.rendered, first.rendered),
+                      audioGaps: delta(\.gaps), audioDrops: delta(\.dropped), renderedAudioFrames: delta(\.rendered),
+                      audioRejectedFrames: delta(\.rejected), audioPaddingFrames: delta(\.padding),
+                      audioArrivalGapsOver25ms: end.audioArrivalGaps - first.audioArrivalGaps,
                       minQueueFrames: low, maxQueueFrames: high, cpuCores: cores,
                       processPeakBytes: end.peakResidentBytes, maxThermalState: thermal, hiddenTicks: hidden)
     }

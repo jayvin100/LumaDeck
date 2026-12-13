@@ -46,6 +46,43 @@ final class PlaybackTrialTests: XCTestCase {
         XCTAssertTrue(result.counts.settled)
     }
 
+    func testInputBurstAndReplacementAttribution() throws {
+        let t = Telemetry()
+        t.beginTrial { 20 }
+        for (i, arrival) in [20.0, 20.028, 20.033].enumerated() {
+            t.record(.received, sequence: UInt64(i), arrival: arrival, generation: 0)
+            t.record(.decoded, sequence: UInt64(i), arrival: arrival, generation: 0)
+            t.record(i == 1 ? .replacedAfterWait : .replaced, sequence: UInt64(i), arrival: arrival, generation: 0)
+        }
+        let window = try XCTUnwrap(t.finishTrial(requireSettled: true))
+        XCTAssertEqual(window.counts.inputGapsOver25ms, 1)
+        XCTAssertEqual(window.counts.inputPairsUnder8ms, 1)
+        XCTAssertEqual(window.counts.replaced, 3)
+        XCTAssertEqual(window.counts.replacedAfterWait, 1)
+
+        let health = MediaHealth()
+        health.audio(100)
+        health.audio(100.01)
+        health.audio(100.038)
+        health.audio(100.039)
+        XCTAssertEqual(health.audioArrivalGaps, 1)
+    }
+
+    func testRateSamplesExcludePartialTicksAndDrain() throws {
+        var trial = PlaybackTrial(now: 10, attempt: nil)
+        trial.sampleRate(now: 10.1, bytes: 450_000)
+        trial.sampleRate(now: 11, bytes: 500_000)
+        trial.sampleRate(now: 11.75, bytes: 1_250_000)
+        trial.sampleRate(now: 69.5, bytes: 1_300_000)
+        trial.sampleRate(now: 70.5, bytes: 9_300_000)
+        let t = Telemetry()
+        t.beginTrial { 10 }
+        let report = trial.report(now: 70.5, attempt: nil, video: try XCTUnwrap(t.finishTrial()))
+        XCTAssertEqual(report.bitrateSamples, 2)
+        XCTAssertEqual(report.minSampleMbps, 4)
+        XCTAssertEqual(report.maxSampleMbps, 8)
+    }
+
     func testOfflineReportIsSeparateAndHasNoMediaOrSequenceIdentifiers() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

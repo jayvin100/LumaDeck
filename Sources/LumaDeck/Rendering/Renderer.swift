@@ -128,6 +128,7 @@ final class Renderer: @unchecked Sendable {
     var labUpscale: ((MTLTexture, MTLCommandBuffer) throws -> MTLTexture)?
     var labPresentationTime: ((UInt64) -> CFTimeInterval)?
     var labSplit = false
+    var labKeepFresh = false
     var labDiscardedGPU: ((UInt64, Double) -> Void)?
     #endif
 
@@ -295,12 +296,17 @@ final class Renderer: @unchecked Sendable {
             // Display waits sometimes outlast an entire source period. If a
             // newer frame arrived while blocked, let it take this slot instead.
             guard current() else { event(.rejected); return }
-            if !skippedAfterWait, lock.withLock({ mailbox.pending != nil }) {
+            #if LUMADECK_LAB
+            let preserve = labKeepFresh && CACurrentMediaTime() - arrival < 1.0 / 120
+            #else
+            let preserve = false
+            #endif
+            if !preserve, !skippedAfterWait, lock.withLock({ mailbox.pending != nil }) {
                 skippedAfterWait = true
                 #if LUMADECK_LAB
                 if reconstructionMS > 0 { labDiscardedGPU?(sequence, reconstructionMS) }
                 #endif
-                event(.replaced)
+                event(.replacedAfterWait)
                 return
             }
             skippedAfterWait = false // guarantee progress even under continuous overload
