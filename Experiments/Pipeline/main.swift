@@ -21,14 +21,25 @@ final class Trial: @unchecked Sendable {
     let target: MTLTexture
     let compositor: VideoCompositor
     let scaler: NeuralScaler?
+    let reference: NeuralScaler?
+    let fx: FX?
+    let cubic: Cubic?
+    let appearance: Appearance?
+    private var readback: MTLBuffer?
+    private let accuracy: Bool
+    private var worstRMSE = 0.0, maxDifference = 0.0
     let name: String
 
     // VideoDelivery serializes output. Read these only after decoder.finish().
     var gpu = Timing(), pipeline = Timing(), decoded = Timing()
+    // Only the synthetic lab retains individual samples. Flush after the trial.
+    private var rawGPU = [Double](), rawWait = [Double]()
     var pictures = 0
     var metadata = 0
 
-    init(mode: Quality) throws {
+    init(mode: Quality, comparePixels: Bool = false, accuracy: Bool = false,
+         metalFX: Bool = false, filter: Bool = false, compareRGB: Bool = false) throws {
+        self.accuracy = accuracy
         guard let device = MTLCreateSystemDefaultDevice(), let commands = device.makeCommandQueue()
         else { stop("Metal device unavailable") }
         queue = commands
@@ -36,12 +47,17 @@ final class Trial: @unchecked Sendable {
         guard CVMetalTextureCacheCreate(nil, nil, device, nil, &result) == kCVReturnSuccess, let result
         else { stop("Texture cache unavailable") }
         cache = result
-        name = mode.rawValue
+        name = metalFX ? "MetalFX" : filter ? "Cubic" : mode.rawValue
+        cubic = filter ? try Cubic(device: device) : nil
+        fx = metalFX ? try FX(device: device) : nil
+        appearance = compareRGB ? try Appearance(device: device) : nil
         compositor = try VideoCompositor(device: device)
-        scaler = mode == .direct ? nil : try NeuralScaler(device: device, channels: mode == .advanced ? 16 : 8)
+        scaler = mode == .direct ? nil : try NeuralScaler(device: device, channels: mode == .spatial ? 8 : 16, selective: mode == .playback)
+        reference = comparePixels || accuracy || compareRGB ? try NeuralScaler(device: device, channels: 16,
+            resourcePrefix: accuracy ? "FP32" : "FSRCNNX") : nil
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float,
             width: 3024, height: 1964, mipmapped: false)
-        desc.usage = .renderTarget
+        desc.usage = compareRGB ? [.renderTarget, .shaderRead] : .renderTarget
         desc.storageMode = .private
         guard let output = device.makeTexture(descriptor: desc) else { stop("Surface allocation failed") }
         target = output
@@ -73,15 +89,69 @@ final class Trial: @unchecked Sendable {
         let planes = try VideoPlanes(frame.buffer, color: color, cache: cache)
         guard let command = queue.makeCommandBuffer() else { stop("No command buffer") }
         let luma = try scaler?.encode(planes.luma, into: command) ?? planes.luma
-        try compositor.encode(luma: luma, chroma: planes.chroma, uniforms: color.uniforms,
-                              into: target, command: command)
+        if let cubic {
+            cubic.encode(planes: planes, color: color, target: target, command: command)
+        } else if let fx {
+            try fx.encode(planes: planes, color: color, compositor: compositor, target: target, command: command)
+        } else {
+            try compositor.encode(luma: luma, chroma: planes.chroma, uniforms: color.uniforms,
+                                  into: target, command: command)
+        }
+        if let appearance, let reference {
+            let expected = try reference.encode(planes.luma, into: command)
+            try compositor.encode(luma: expected, chroma: planes.chroma, uniforms: color.uniforms,
+                                  into: appearance.reference, command: command)
+            appearance.encode(target, command: command)
+        } else if let reference {
+            // Verification only. Never include the reference or readback in a timed command.
+            let expected = try reference.encode(planes.luma, into: command)
+            guard luma.width == expected.width, luma.height == expected.height,
+                  let blit = command.makeBlitCommandEncoder() else { stop("Luma comparison failed") }
+            let pitch = luma.width * 2
+            let bytes = pitch * luma.height
+            if readback == nil { readback = queue.device.makeBuffer(length: bytes * 2, options: .storageModeShared) }
+            guard let readback else { stop("Cannot allocate verification buffer") }
+            for (i, texture) in [luma, expected].enumerated() {
+                blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: .init(),
+                          sourceSize: MTLSize(width: luma.width, height: luma.height, depth: 1),
+                          to: readback, destinationOffset: i * bytes, destinationBytesPerRow: pitch,
+                          destinationBytesPerImage: bytes)
+            }
+            blit.endEncoding()
+        }
         command.commit()
         withExtendedLifetime(planes) { command.waitUntilCompleted() }
         let waitReturn = CACurrentMediaTime()
         guard command.status == .completed, command.gpuStartTime > 0, command.gpuEndTime > command.gpuStartTime
         else { stop("Invalid GPU result") }
+        appearance?.collect()
+        if let readback {
+            let bytes = luma.width * luma.height * 2
+            let p = readback.contents()
+            if accuracy {
+                let count = bytes / MemoryLayout<Float16>.stride
+                let a = p.assumingMemoryBound(to: Float16.self)
+                let b = p.advanced(by: bytes).assumingMemoryBound(to: Float16.self)
+                var sum = 0.0, peak = 0.0
+                for i in 0..<count {
+                    let difference = abs(Double(Float(a[i])) - Double(Float(b[i])))
+                    sum += difference * difference
+                    peak = max(peak, difference)
+                }
+                guard sum.isFinite else { stop("Non-finite luma") }
+                worstRMSE = max(worstRMSE, sqrt(sum / Double(count)))
+                maxDifference = max(maxDifference, peak)
+            } else if memcmp(p, p.advanced(by: bytes), bytes) != 0 {
+                stop("Reconstruction differs from the full 16-channel result on frame \(pictures + 1)")
+            }
+        }
         pictures += 1
-        gpu.add(1000 * (command.gpuEndTime - command.gpuStartTime))
+        let elapsed = 1000 * (command.gpuEndTime - command.gpuStartTime)
+        if pictures > 120 {
+            rawGPU.append(elapsed)
+            rawWait.append(1000 * (waitReturn - frame.arrival))
+        }
+        gpu.add(elapsed)
         decoded.add(1000 * (delivery - frame.arrival))
         pipeline.add(1000 * (waitReturn - frame.arrival))
     }
@@ -100,6 +170,8 @@ final class Trial: @unchecked Sendable {
         // First entire clip is a warmup. The same decoder and Metal allocations
         // remain in place. The reference fixture begins each pass with an IDR.
         let total = (1 + repetitions) * player.count
+        rawGPU.reserveCapacity(total)
+        rawWait.reserveCapacity(total)
         let limiter = Counter(total)
         player.play(loop: true, submit: { bytes, arrival in
             guard limiter.take() else { return false }
@@ -108,9 +180,18 @@ final class Trial: @unchecked Sendable {
             decoder.finish()
             done.signal()
         })
-        guard done.wait(timeout: .now() + Double(total) / 20 + 10) == .success, pictures == total else {
+        guard done.wait(timeout: .now() + Double(total) / 20 + (accuracy ? 75 : 10)) == .success, pictures == total else {
             stop("Incomplete replay")
         }
+        if repetitions > 0 {
+            let raw = try JSONEncoder().encode(["gpuMS": rawGPU, "arrivalToWaitReturnMS": rawWait])
+            print("raw", String(decoding: raw, as: UTF8.self))
+        }
+        if let appearance {
+            appearance.report(pictures)
+        } else if accuracy {
+            print("Compared with FP32 math and FP16 maps. Worst frame RMSE \(worstRMSE), peak difference \(maxDifference)")
+        } else if reference != nil { print("Bit-identical 3840×2160 luma on \(pictures) decoded frames") }
         print("\(name) verified \(pictures) P010 PQ frames, both HDR10 metadata blocks on \(metadata)")
     }
 
@@ -144,13 +225,19 @@ final class Counter: @unchecked Sendable {
 
 do {
     let args = CommandLine.arguments
-    guard args.count == 4, let mode = Quality(rawValue: args[1]), mode != .adaptive else {
-        stop("Expected Direct, Spatial or Advanced, fixture path and verify or bench")
+    guard args.count == 4 else { stop("Expected a renderer, fixture path and operation") }
+    let fx = args[1] == "MetalFX"
+    let filter = args[1] == "Cubic"
+    guard let mode = Quality(rawValue: fx || filter ? "Direct" : args[1]) else {
+        stop("Expected a fixed renderer")
     }
+    let compareRGB = args[3] == "appearance"
     let timed = args[3] == "bench"
-    guard args[3] == "verify" || (timed && ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1")
+    let exact = args[3] == "exact" && mode == .playback
+    let accuracy = args[3] == "accuracy" && (mode == .playback || mode == .advanced)
+    guard args[3] == "verify" || exact || accuracy || compareRGB || (timed && ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1")
     else { stop("Use the idle gate") }
-    let trial = try Trial(mode: mode)
+    let trial = try Trial(mode: mode, comparePixels: exact, accuracy: accuracy, metalFX: fx, filter: filter, compareRGB: compareRGB)
     try trial.play(URL(fileURLWithPath: args[2]), repetitions: timed ? 3 : 0)
 } catch {
     stop("Pipeline check failed \(error)")

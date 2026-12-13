@@ -34,12 +34,15 @@ final class Application: NSObject, NSApplicationDelegate {
     private var awaitingLogin: UInt64?
     private var status = "Pair a console or open an offline replay."
     private var timer: Timer?
-    private var requested = Quality.spatial
-    private var applied = Quality.spatial
+    private let playback = Quality.playback
     private var automated = false
     private var validation = false
     private var awaitingAdoption = false
     private var checkTicks = 0
+    private var wakeCheck = WakeCheck()
+    private var authorizedCheckQuit = false
+    private var firstFrame = FirstFrame()
+    private var delivery = DisplayHealth()
     private var reportTimings = false
     private var offline = false
     private var activity: NSObjectProtocol?
@@ -54,10 +57,14 @@ final class Application: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = Array(CommandLine.arguments.dropFirst())
-        validation = args == ["--verify-wake-and-quit"] || args == ["--verify-standby"]
-        automated = args.contains("--smoke") || args.contains("--measure")
-        reportTimings = args.contains("--measure")
-        offline = automated || args.contains("--offline")
+        guard let launch = Launch(args, allowMeasurement: ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1")
+        else { Self.abortRun("Invalid launch arguments. No connection attempted.") }
+        validation = launch == .wakeCheck || launch == .standby
+        if case .replay(_, let measure) = launch {
+            automated = true
+            reportTimings = measure
+        }
+        offline = automated || launch == .offline
         shell.onConnect = { [weak self] in self?.connect() }
         shell.onPair = { [weak self] in self?.pair($0, $1, $2) }
         shell.onQuit = { [weak self] in
@@ -71,27 +78,19 @@ final class Application: NSObject, NSApplicationDelegate {
             self.awaitingLogin = nil
             attempt.login(code)
         }
-        shell.onQuality = { [weak self] mode in self?.choose(mode) }
         shell.onReplay = { [weak self] in self?.openReplay($0) }
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(sleep), name: NSWorkspace.willSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(sleep), name: NSWorkspace.willPowerOffNotification, object: nil)
         center.addObserver(self, selector: #selector(wake), name: NSWorkspace.didWakeNotification, object: nil)
-        if !offline, let preset = UserDefaults.standard.string(forKey: "quality"),
-           let mode = Quality(rawValue: preset) { requested = mode }
-        if automated {
-            guard args.count == 3, ["--smoke", "--measure"].contains(args[0]),
-                  let mode = Quality(rawValue: args[2]), mode != .adaptive,
-                  !reportTimings || ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1"
-            else { Self.abortRun("Expected --smoke FILE MODE or gated --measure FILE MODE.") }
-            requested = mode
-        }
-        shell.setQuality(requested)
         shell.showHome("Preparing video…", paired: false, busy: true)
         shell.show(passive: automated || validation)
         do {
-            renderer = try Renderer(layer: shell.layer, measure: measure) { [weak self] message in
-                DispatchQueue.main.async { self?.failed(message) }
+            renderer = try Renderer(layer: shell.layer, measure: measure) { [weak self] id, message in
+                DispatchQueue.main.async {
+                    guard let self, self.generation == id else { return }
+                    self.failed(message)
+                }
             }
         } catch {
             failed("Metal setup failed. \(error.localizedDescription)")
@@ -102,13 +101,13 @@ final class Application: NSObject, NSApplicationDelegate {
         }
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
-        if automated {
-            openReplay(URL(fileURLWithPath: args[1]))
+        if case .replay(let path, _) = launch {
+            openReplay(URL(fileURLWithPath: path))
             DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
                 Self.abortRun("Replay did not finish within 90 seconds.")
             }
         } else if validation {
-            beginCheck(probeOnly: args == ["--verify-standby"])
+            beginCheck(probeOnly: launch == .standby)
         } else if offline {
             home("Offline mode. Open a raw HEVC replay.")
         } else {
@@ -128,7 +127,8 @@ final class Application: NSObject, NSApplicationDelegate {
         replay?.cancel()
         guard machine.isBusy else { return .terminateNow }
         let stale = attempt?.health.stale(CACurrentMediaTime()) == true
-        handle(explicitQuit && !sleeping && !stale ? .quit : .terminate)
+        let mayRest = explicitQuit && !sleeping && !stale && (!validation || authorizedCheckQuit)
+        handle(mayRest ? .quit : .terminate)
         return .terminateLater
     }
 
@@ -168,7 +168,7 @@ final class Application: NSObject, NSApplicationDelegate {
                 guard let self, self.operation == token else { return }
                 self.locked = false
                 self.registration = configured
-                self.connect()
+                self.handle(.connect)
             }
         }
     }
@@ -215,7 +215,7 @@ final class Application: NSObject, NSApplicationDelegate {
     }
 
     private func pair(_ host: String, _ account: String, _ code: String) {
-        guard !offline else { home("Pairing is disabled in offline mode."); return }
+        guard !offline && !validation else { home("Pairing is disabled in offline mode."); return }
         guard idle else { return }
         locked = true
         let token = operation
@@ -243,7 +243,7 @@ final class Application: NSObject, NSApplicationDelegate {
     }
 
     private func connect() {
-        guard !offline, idle, registration != nil else { return }
+        guard !offline, !validation, idle, registration != nil else { return }
         handle(.connect)
     }
 
@@ -280,8 +280,11 @@ final class Application: NSObject, NSApplicationDelegate {
                 guard let registration else { handle(.lost(id, retryable: false)); return }
                 home("Looking for your PS5…")
                 restricted = false
+                wakeCheck = WakeCheck()
+                checkTicks = 0
+                authorizedCheckQuit = false
                 let health = MediaHealth()
-                let session = Attempt(id: id, health: health, decoder: makeDecoder(health: health)) { [weak self] notice in
+                let session = Attempt(id: id, health: health, decoder: makeDecoder(health: health), validation: validation) { [weak self] notice in
                     DispatchQueue.main.async { self?.receive(notice, id: id) }
                 }
                 attempt = session
@@ -291,8 +294,10 @@ final class Application: NSObject, NSApplicationDelegate {
                 }
             case .stop(let id, let rest):
                 let session = attempt
-                attempt = nil
                 controller.stop()
+                attempt = nil
+                wakeCheck = WakeCheck()
+                authorizedCheckQuit = false
                 loginTicket += 1
                 endVideo()
                 awaitingLogin = nil
@@ -303,7 +308,10 @@ final class Application: NSObject, NSApplicationDelegate {
                     DispatchQueue.main.async {
                         guard let self else { return }
                         self.handle(.stopped(id))
-                        if !self.machine.isBusy && !self.terminating { self.home() }
+                        if !self.machine.isBusy && !self.terminating {
+                            if self.validation { Self.abortRun("Validation stopped without an authorized quit.") }
+                            self.home()
+                        }
                     }
                 }
             case .schedule(let id, let delay):
@@ -322,7 +330,10 @@ final class Application: NSObject, NSApplicationDelegate {
             loginTicket += 1
             awaitingLogin = nil
             shell.dismissLogin()
-            attempt?.health.reset(CACurrentMediaTime())
+            let now = CACurrentMediaTime()
+            attempt?.health.reset(now)
+            delivery.reset(now)
+            if validation { wakeCheck.connected(id, at: now) }
             handle(.connected(id))
             if validation { Self.note("Connected with controller input disabled.") }
             else { controller.start() }
@@ -338,16 +349,24 @@ final class Application: NSObject, NSApplicationDelegate {
                 self.leave("Console sign-in timed out.")
             }
         case .restricted(let value):
+            guard restricted != value else { return }
             restricted = value
-            attempt?.health.reset(CACurrentMediaTime())
+            decoded = false
+            let now = CACurrentMediaTime()
+            firstFrame.reset(since: value ? .infinity : now)
+            delivery.reset(now)
+            attempt?.health.reset(now)
             reconcileVideo()
         case .waking:
-            if validation { Self.note("Wake requested.") }
+            if validation {
+                wakeCheck.woke(id)
+                Self.note("Wake requested.")
+            }
             home("Waking your PS5…")
         case .lost(let message, let retry):
             if validation { Self.note(message) }
             status = message
-            handle(.lost(id, retryable: retry))
+            handle(.lost(id, retryable: retry && !validation))
         case .triggers(let effects): controller.triggers(effects)
         case .rumble(let left, let right): controller.rumble(left: left, right: right)
         }
@@ -359,14 +378,6 @@ final class Application: NSObject, NSApplicationDelegate {
         case .restricted: home("This screen is unavailable in Remote Play.")
         case .waiting: if machine.isConnected { home("Connected. Waiting for video…") }
         case .visible:
-            if awaitingAdoption && machine.isConnected, let registration {
-                awaitingAdoption = false
-                do {
-                    try Pairing.save(registration)
-                    if try Pairing.load() == registration { Self.note("Confirmed independent local Keychain registration.") }
-                    else { Self.note("Could not verify Keychain registration.") }
-                } catch { Self.note("Could not persist the local registration.") }
-            }
             shell.showVideo(fullscreen: attempt != nil && !validation)
         }
     }
@@ -377,12 +388,13 @@ final class Application: NSObject, NSApplicationDelegate {
         let id = generation
         renderer?.reset(generation: id)
         let first = FirstFrame()
+        firstFrame = first
         return VideoDecoder(generation: id, measure: measure, output: { [weak self, renderer] frame in
             health?.picture(CACurrentMediaTime())
             renderer?.offer(frame)
-            if first.claim() {
+            if first.claim(arrival: frame.arrival) {
                 DispatchQueue.main.async {
-                    guard let self, self.generation == id else { return }
+                    guard let self, self.generation == id, first.includes(frame.arrival) else { return }
                     self.decoded = true
                     if self.validation, let info = try? VideoColor(frame) {
                         let size = "\(CVPixelBufferGetWidth(frame.buffer))×\(CVPixelBufferGetHeight(frame.buffer))"
@@ -392,15 +404,23 @@ final class Application: NSObject, NSApplicationDelegate {
                 }
             }
         }, failure: { [weak self] error in
-            DispatchQueue.main.async { if self?.generation == id { self?.failed(error) } }
+            DispatchQueue.main.async {
+                guard let self, self.generation == id else { return }
+                if let session = self.attempt, self.machine.isConnected {
+                    // Decoder output may fail after transport accepted the picture.
+                    // Rebuild through the existing bounded, no-wake recovery path.
+                    self.receive(.lost(error, retry: true), id: session.id)
+                } else {
+                    self.failed(error)
+                }
+            }
         })
     }
 
     private func prepareVideo(_ ready: @escaping @MainActor () -> Void) {
         let id = generation
-        telemetry.reset(generation: id, quality: requested)
-        applied = telemetry.recommendedQuality()
-        renderer?.prepare(applied) { [weak self] in
+        telemetry.reset(generation: id, quality: playback)
+        renderer?.prepare(playback) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.generation == id, !self.terminating else { return }
                 self.activity = ProcessInfo.processInfo.beginActivity(
@@ -417,14 +437,6 @@ final class Application: NSObject, NSApplicationDelegate {
         restricted = false
     }
 
-    private func choose(_ mode: Quality) {
-        guard !automated else { shell.setQuality(requested); return }
-        requested = mode
-        if !offline { UserDefaults.standard.set(mode.rawValue, forKey: "quality") }
-        telemetry.reset(generation: generation, quality: requested, rejectEarlier: true)
-        if attempt != nil || replay != nil { tick() }
-    }
-
     private func tick() {
         guard attempt != nil || replay != nil else { return }
         let now = CACurrentMediaTime()
@@ -432,25 +444,49 @@ final class Application: NSObject, NSApplicationDelegate {
             receive(.lost("The console stopped sending media.", retry: true), id: attempt.id)
             return
         }
-        let next = telemetry.recommendedQuality()
-        if applied != next { applied = next; renderer?.setQuality(next) }
+        let last = telemetry.lastPresentation(generation: generation, since: delivery.since)
+        if let attempt, machine.isConnected,
+           delivery.starved(now, visible: shell.expectsPresentation && !restricted, last: last) {
+            receive(.lost("Video stopped reaching the display.", retry: true), id: attempt.id)
+            return
+        }
         if validation, machine.isConnected, !terminating, let attempt {
             checkTicks += 1
             if checkTicks == 1 || checkTicks.isMultiple(of: 5) {
                 Self.note(telemetry.deliveryCounts() + " • PCM callbacks \(attempt.health.audioCallbacks) • underruns \(attempt.sound.underruns)")
             }
-            if checkTicks >= 12 && decoded && !restricted && !attempt.health.stale(now) {
+            if decoded, !restricted, !attempt.health.stale(now),
+               wakeCheck.ready(attempt.id, now: now, lastPresentation: last) {
+                if awaitingAdoption, let registration {
+                    awaitingAdoption = false
+                    do {
+                        try Pairing.save(registration)
+                        if try Pairing.load() == registration { Self.note("Confirmed independent local Keychain registration.") }
+                        else { Self.note("Could not verify Keychain registration.") }
+                    } catch { Self.note("Could not persist the local registration.") }
+                }
+                authorizedCheckQuit = true
                 Self.note("Intentional connected quit. Requesting standby.")
                 shell.onQuit()
                 return
             }
+            if checkTicks >= 45 {
+                leave("Validation lacked fresh presentation evidence. No rest requested.")
+                return
+            }
         }
-        let audio = attempt.map { "\nAudio gaps \($0.sound.underruns)  ·  dropped samples \($0.sound.droppedFrames)" } ?? ""
-        shell.diagnostics(telemetry.snapshot() + audio)
+        let extras = attempt.map { session in
+            let video = session.health.videoSample(now)
+            let rate = video.mbps.map { String(format: "%.1f", $0) } ?? "—"
+            let audio = session.sound
+            return "\nVideo \(rate) Mb/s · lost \(video.lost) · recovered \(video.recovered)" +
+                   "\nAudio \(audio.status) · gaps \(audio.underruns) · dropped frames \(audio.droppedFrames)"
+        } ?? ""
+        shell.diagnostics(telemetry.snapshot() + extras)
     }
 
     private func openReplay(_ url: URL) {
-        guard idle else { return }
+        guard idle, !validation else { return }
         locked = true
         let token = operation
         home("Preparing offline replay…")
@@ -498,7 +534,7 @@ final class Application: NSObject, NSApplicationDelegate {
         let valid = settled && counts["received"] == expected && counts["decoded"] == expected &&
             counts["failed"] == 0 && counts["rejected"] == 0 && (counts["presented"] ?? 0) > 0 &&
             counts["completed"] == counts["submitted"]
-        print(reportTimings ? report : "Offline \(requested.rawValue) • expected \(expected) • counts \(counts)")
+        print(reportTimings ? report : "Offline \(playback.rawValue) • expected \(expected) • counts \(counts)")
         exit(valid ? 0 : 1)
     }
 
@@ -521,13 +557,25 @@ final class Application: NSObject, NSApplicationDelegate {
     }
 }
 
-private final class FirstFrame: @unchecked Sendable {
+final class FirstFrame: @unchecked Sendable {
     private let lock = NSLock()
+    private var since = 0.0
     private var seen = false
-    func claim() -> Bool {
+
+    func reset(since: Double) {
         lock.withLock {
-            defer { seen = true }
-            return !seen
+            self.since = since
+            seen = false
+        }
+    }
+
+    func includes(_ arrival: Double) -> Bool { lock.withLock { arrival >= since } }
+
+    func claim(arrival: Double) -> Bool {
+        lock.withLock {
+            guard arrival >= since, !seen else { return false }
+            seen = true
+            return true
         }
     }
 }

@@ -16,7 +16,7 @@ typedef struct { LDTrigger left, right; } LDTriggerEffects;
 typedef struct {
     void *context;
     void (*event)(void *, int status); // 1 connected, 2 quit/retryable, 3 quit/fatal, 4 login PIN required, 5 restricted display, 6 display resumed
-    bool (*video)(void *, const uint8_t *, size_t);
+    bool (*video)(void *, const uint8_t *, size_t, int32_t lost, bool recovered);
     void (*audioFormat)(void *, uint32_t rate, uint32_t channels);
     void (*audio)(void *, const int16_t *, size_t frames);
     void (*rumble)(void *, uint8_t left, uint8_t right);

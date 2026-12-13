@@ -1,9 +1,11 @@
 import Foundation
+@testable import LumaDeck
 
 /// Starting hypotheses, not validated limits. Counts GPU completions in
 /// nonoverlapping 120-sample windows. The first excursion into a higher mode
 /// is a probe. Failed probes increase the delay before another promotion.
 struct QualityController {
+    enum Quality { case adaptive, direct, spatial, advanced }
     private(set) var current: Quality
     private(set) var transitions = 0
     private(set) var lastReason = "start"

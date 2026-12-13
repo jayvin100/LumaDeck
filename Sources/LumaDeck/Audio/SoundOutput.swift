@@ -11,6 +11,11 @@ final class SoundOutput: @unchecked Sendable {
     private var stream: Stream?
     private var priorUnderruns: UInt64 = 0
     private var priorDrops: UInt64 = 0
+    private var unavailable = "waiting"
+
+    var status: String {
+        lock.withLock { stream?.status ?? unavailable }
+    }
 
     var underruns: UInt64 {
         lock.withLock { priorUnderruns + (stream.map { ld_audio_underruns($0.ring) } ?? 0) }
@@ -24,7 +29,7 @@ final class SoundOutput: @unchecked Sendable {
         // A rejected format also detaches the old ring. The next packet may
         // have a different channel count and must never reach the old reader.
         let next = Stream(rate: rate, channels: channels, queue: control)
-        let old = exchange(next)
+        let old = exchange(next, absent: "unsupported format")
         control.async {
             old?.close()
             next?.open()
@@ -39,14 +44,15 @@ final class SoundOutput: @unchecked Sendable {
     }
 
     func stop() {
-        let old = exchange(nil)
+        let old = exchange(nil, absent: "stopped")
         control.sync { old?.close() }
     }
 
     deinit { stop() }
 
-    private func exchange(_ next: Stream?) -> Stream? {
+    private func exchange(_ next: Stream?, absent: String) -> Stream? {
         lock.withLock {
+            unavailable = absent
             let old = stream
             if let old {
                 priorUnderruns += ld_audio_underruns(old.ring)
@@ -69,6 +75,11 @@ final class SoundOutput: @unchecked Sendable {
         )
         private var listener: AudioObjectPropertyListenerBlock?
         private var closed = false
+        private let state = NSLock()
+        private var phase = "starting"
+        var status: String {
+            state.withLock { "\(phase) · \(ld_audio_rendered(ring)) frames" }
+        }
 
         init?(rate: UInt32, channels: UInt32, queue: DispatchQueue) {
             guard let ring = ld_audio_create(rate, channels) else { return nil }
@@ -93,6 +104,9 @@ final class SoundOutput: @unchecked Sendable {
         private func start(attempt: Int = 0) {
             guard !closed else { return }
             let status = ld_audio_start(ring)
+            state.withLock {
+                phase = status == noErr ? "running" : (attempt < 3 ? "retrying" : "unavailable")
+            }
             guard status != noErr else { return }
             guard attempt < 3 else {
                 NSLog("Audio output unavailable (Core Audio status %d)", status)

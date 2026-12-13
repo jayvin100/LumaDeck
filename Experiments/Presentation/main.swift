@@ -67,7 +67,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard args.count == 5, args[1] == "verify" || (bench && ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1"),
-              let mode = Quality(rawValue: args[2]), mode != .adaptive,
+              let mode = Quality(rawValue: args[2]),
               ["arrival", "link"].contains(args[3]) else { stop("Use run.sh with a supported mode") }
         Delivery.verifyAccounting()
         guard let screen = NSScreen.main else { stop("Display unavailable") }
@@ -89,7 +89,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         do {
             player = try Replay(url: URL(fileURLWithPath: args[4]))
             guard player.count == 120 else { stop("Expected the generated fixture") }
-            let renderer = try Renderer(layer: layer, measure: measure, failure: { stop($0) })
+            let renderer = try Renderer(layer: layer, measure: measure, failure: { _, message in stop(message) })
             renderer.reset(generation: 1)
             let source = Feed(renderer, delivery, onTick: args[3] == "link")
             feed = source

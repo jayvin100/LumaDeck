@@ -4,7 +4,7 @@
 
 Report synthetic kernel time, complete offscreen rendering, hardware decoding, actual presentation, live gameplay and sustained thermal testing as separate outcomes. The app requests a 1080p stream. Upscaling it does not create a native 4K source.
 
-For qualification, aim for 60 genuine source frames per second, 99% of all due frames on time, and complete rendering below 13 ms at p95. Establish one fixed display schedule and count every due source frame in the denominator, including missing presentations. The production app records actual presentation times and a 25 ms cadence-gap proxy. Neither that proxy nor the fraction of received frames presented is a deadline measurement. Arrival-to-display omits controller, game, capture, encode and earlier network time. The separate [presentation experiment](Experiments/Presentation/README.md) scores every generated source against fixed synthetic deadlines.
+For qualification, aim for 60 genuine source frames per second, 99% of all due frames on time, and complete rendering below 13 ms at p95 as a minimum service level. The more ambitious 2× engineering goal is ≤4.75 ms p95 with comparable quality on mixed and moving inputs. Establish one fixed display schedule and count every due source frame in the denominator, including missing presentations. The production app records actual presentation times and a 25 ms cadence-gap proxy. Neither that proxy nor the fraction of received frames presented is a deadline measurement. Arrival-to-display omits controller, game, capture, encode and earlier network time. The separate [presentation experiment](Experiments/Presentation/README.md) scores every generated source against fixed synthetic deadlines.
 
 ## Protocol
 
@@ -28,7 +28,7 @@ LUMADECK_BENCHMARK=1 Experiments/Presentation/run.sh compare
 For a short **cold windowed** presentation sample only, run the following after packaging. This opens a window and bypasses registration. It includes startup and drain effects and does not qualify fullscreen performance.
 
 ```sh
-LUMADECK_BENCHMARK=1 Scripts/idle-gate.swift -- .build/LumaDeck.app/Contents/MacOS/LumaDeck --measure .build/fixture.hevc Spatial
+LUMADECK_BENCHMARK=1 Scripts/idle-gate.swift -- .build/LumaDeck.app/Contents/MacOS/LumaDeck --measure .build/fixture.hevc Playback
 ```
 
 ## 2026-12-13 initial investigation
@@ -87,3 +87,100 @@ The first full-size FP16 16-channel Core ML CPU/ANE attempt and the first 1080p 
 The separate [display trial](Experiments/Presentation/README.md) passed callback reconciliation at 3024×1964 for Spatial arrival, Spatial gated by CADisplayLink, and Advanced arrival. Each correctness run excluded the first 120 frames and checked the following 120. A deterministic test covers lateness relative to the fixed 60 Hz clock, warmup, skips and replacement.
 
 The first timed series failed its initial 120-sample preflight. Reported GPU utilization often held at 11% versus the 10% ceiling. It also exceeded 30% intermittently. A separate retry after the release check failed preflight again with both GPU contention and busy jobs. No timed run started. This provides no evidence in favor of a scheduling strategy.
+
+## 2026-12-13 · One playback profile and the 2× goal
+
+Use the dense 16-channel renderer as a control for the current native client. This isolates changes to reconstruction. There is no matched timing for the earlier Qt client. Halving GPU time is distinct from halving button-to-photon latency or energy consumption.
+
+A full 1920×1080 frame has 2,073,600 luma inputs. Per input there are 400 extraction weights applied, 9,216 mapping weights (4 × 9 × 16 × 16), 256 residual projection weights and 576 reconstruction weights. This gives 10,448 weighted multiply-accumulates per input, about 21.66 billion per frame. Mapping accounts for 88.2% of that arithmetic. Its actual share of GPU time is unknown. A 2×2 Winograd output block replaces 36 direct mapping products per channel pair with 16 transformed products, plus transforms, storage and synchronization. Even proportional time scaling of weighted products alone would yield only 10,448 / (1,232 + 4,096) ≈ 1.96×. This is a workload calculation, not a hardware speed limit.
+
+### Paired offscreen comparison
+
+Reproduce with `LUMADECK_BENCHMARK=1 Experiments/Pipeline/compare.sh`. One preflight covered a serial forward and reverse sequence. CPU idle ≥92%, GPU ≤8%, nominal thermal pressure, AC, Low Power Mode off. No intentional brightness changes. Each fresh process used one 120-picture warmup and three measured blocks of 120 images. Each cell combines two visits, 720 measured frames total. All 5,760 pictures including warmup passed the HDR metadata gates. Loads during this short run were not continuously traced. This is screening without a separate cooldown between cells. The earlier attempted control comparison stopped at preflight.
+
+Both inputs are generated 1080p60 Main10 PQ. Mixed is the original fixture with moving detail, static regions and repeated source ticks. Motion is the new nine-band scrolling stress fixture with changing chroma on every source tick, SHA-256 `1195b9859b48af3367b43862c1583e022f881b3776bbdbb861d65c7a4db6c8c8`. Neither represents measured gameplay. The 3024×1964 output and geometry are unchanged. Means are over equal-sized blocks. The four percentile columns give the median of six block percentiles in GPU milliseconds, using 0.125 ms bins. They are not pooled frame percentiles.
+
+| Source | Implementation | Mean | p50 | p90 | p95 | p99 | Range of block p95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mixed | Dense control | 9.023 | 9.000 | 9.438 | 9.500 | 9.625 | 9.500–9.875 |
+| Mixed | Exact selective | 5.731 | 6.438 | 8.188 | 8.688 | 10.750 | 8.000–9.250 |
+| Mixed | Dense Winograd 2×2 | 7.339 | 7.250 | 7.938 | 8.438 | 8.875 | 7.750–9.125 |
+| Motion | Dense control | 9.139 | 9.125 | 9.625 | 9.625 | 9.625 | 9.625–10.125 |
+| Motion | Exact selective | 9.104 | 9.125 | 9.625 | 9.625 | 9.750 | 9.500–9.625 |
+| Motion | Dense Winograd 2×2 | 7.539 | 7.250 | 8.250 | 8.563 | 9.313 | 8.000–10.875 |
+
+Selective work cut mean time on the mixed test by 36.5% (1.57×). Median block p95 fell 8.6%, while median block p99 rose and one block reached 13.25 ms at p99. The motion p95 was unchanged. Dense Winograd improved median block p95 on both inputs but had a 10.875 ms motion outlier at block p95. No variant has shown 2× at p95. A separate retry of the full-resolution Core ML CPU/ANE benchmark failed preflight. No placement or efficiency conclusion follows.
+
+### Combined transforms and reuse
+
+`LUMADECK_BENCHMARK=1 Experiments/Dense/run.sh bench` reproduces the comparison. An initial attempt failed preflight. The retry passed at CPU idle ≥93%, GPU ≤7%, nominal, AC and Low Power Mode off. The same six-block protocol used the widened masks. Every picture passed the format and metadata checks. Aggregate GPU times in ms follow.
+
+| Source | Implementation | Mean | Median block p95 | Median block p99 | Range of block p95 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Mixed | Dense control | 9.012 | 9.500 | 9.625 | 9.375–9.625 |
+| Mixed | Selective Winograd 2×2 | 5.691 | 8.688 | 12.000 | 8.250–9.500 |
+| Mixed | Selective Winograd 4×4, FP32 dots | 7.856 | 10.438 | 10.813 | 10.375–10.625 |
+| Motion | Dense control | 9.064 | 9.625 | 9.625 | 9.625–9.625 |
+| Motion | Selective Winograd 2×2 | 7.658 | 9.125 | 9.938 | 8.500–11.375 |
+| Motion | Selective Winograd 4×4, FP32 dots | 20.278 | 20.750 | 21.000 | 20.625–22.625 |
+
+Stop both implementations here. The 4×4 transform exceeded a 60 Hz frame period even at median on motion. The 2×2 transform needed different rounding and missed the speed target. The lower-precision 4×4 prototype failed the small checkerboard maximum error test at 0.016113 against a 0.015 limit.
+
+The separate `Experiments/Dense/run.sh accuracy` test checks every enlarged luma value on both 120-picture clips. The three selective renderers were bit-identical to their respective full recalculations after expanding the transformed dependency masks. The initial 4×4 run with the direct mask failed on frame two. The table measures deviation from direct FP32 arithmetic with FP16 maps on a normalized luma scale. The first number is the worst frame RMSE, the second is the worst pixel error.
+
+| Renderer | Mixed | Motion |
+| --- | ---: | ---: |
+| Playback | 0.000534 / 0.007324 | 0.000889 / 0.010193 |
+| Winograd 2×2 | 0.000284 / 0.003906 | 0.000454 / 0.007324 |
+| Winograd 4×4 | 0.000285 / 0.009766 | 0.000475 / 0.012695 |
+
+### Full-size Core ML
+
+A further idle-gated run of `LUMADECK_BENCHMARK=1 Experiments/Apple/run.sh bench-ml 16 cpu-ane fp16` passed with CPU idle ≥92%, GPU ≤6%, nominal, AC and Low Power Mode off. With a resident 1920×1080 FP16 array, the intact 16-channel model took 23.132 / 23.340 / 23.605 / 24.148 ms wall time at p50 / p90 / p95 / p99 over 120 predictions after warmup. A CPU/ANE policy allowed CPU fallback. All 20 layers preferred ANE in the plan and no runtime placement trace was taken. This implementation exceeds 16.67 ms before adding extraction, synchronization with the renderer and final output. Hold it. This result cannot establish the latency of another model or an IOSurface-backed implementation.
+
+### Matched complete engines, pooled samples
+
+Reproduce with `LUMADECK_BENCHMARK=1 Experiments/Pipeline/engines.sh >.build/engines.log 2>&1`, then `python3 Experiments/Pipeline/summarize.py .build/engines.log`. The 16 processes ran sequentially in opposing orders. Preflight passed with CPU idle ≥92%, GPU ≤9%, nominal thermal pressure, AC, Low Power Mode off. After 120 warmup images per visit, each row pools 720 timed images from two independent process launches. Nearest-rank percentiles use unbinned samples in ms. All 7,680 pictures including warmup passed both HDR metadata checks. The two synthetic streams averaged about 5.46 and 138.65 Mb/s respectively over two seconds. Neither is a 40 Mb/s gameplay sample.
+
+| Source | Renderer | GPU mean | GPU p95 | GPU p99 | GPU max | Input to wait p95 | Wait >16.67 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mixed | Dense reference | 9.033 | 9.551 | 10.011 | 10.716 | 12.599 | 1 |
+| Mixed | Exact reuse | 5.607 | 8.933 | 11.849 | 17.753 | 11.911 | 7 |
+| Mixed | MetalFX HDR | 3.796 | 5.506 | 5.754 | 5.883 | 8.530 | 0 |
+| Mixed | Direct conversion | 0.634 | 1.217 | 2.567 | 2.819 | 4.415 | 0 |
+| Motion | Dense reference | 8.989 | 9.071 | 9.105 | 9.575 | 13.785 | 11 |
+| Motion | Exact reuse | 9.114 | 9.683 | 10.326 | 11.260 | 14.407 | 10 |
+| Motion | MetalFX HDR | 3.994 | 5.776 | 6.040 | 6.250 | 10.232 | 0 |
+| Motion | Direct conversion | 0.685 | 1.853 | 2.601 | 2.933 | 6.486 | 0 |
+
+The first picture following the still tail of the mixed fixture had the largest GPU duration in **all six** 120-frame reuse blocks (13.10–17.75 ms). Six of seven waits above one period occurred there. On motion, all long waits for both neural paths were at source positions 0 and 60, the keyframe positions. This identifies transitions to investigate. GPU clock, power state and cause remain unknown. The new series shows a 6.7% motion p95 regression for selective work and an 18.4% mixed p99 regression. Repeat before extrapolating. Keep all timing series, including earlier more favorable ones.
+
+MetalFX achieved 2.38× and 2.25× on GPU mean, but **1.73× and 1.57× on GPU p95**. Direct conversion alone cleared 4.75 ms. Neither proves equal quality. The separate [appearance check](Experiments/Pipeline/README.md) compared 120 complete 3024×1701 pictures per clip against dense at the same geometry. All RGB components were finite and no negative candidate components were observed.
+
+| Source | Renderer | RGB RMSE in 10-bit PQ steps | Peak difference | Pixels with any channel >4 steps apart |
+| --- | --- | ---: | ---: | ---: |
+| Both | Exact reuse | 0 | 0 | 0% |
+| Mixed | MetalFX HDR | 62.77 | 575.44 | 31.92% |
+| Motion | MetalFX HDR | 106.60 | 606.41 | 89.46% |
+| Mixed | Direct conversion | 72.49 | 538.34 | 31.11% |
+| Motion | Direct conversion | 121.36 | 566.05 | 85.86% |
+
+The comparison includes deliberately extreme one-pixel patterns. It measures departure from the full neural renderer. A high-resolution source and blind motion evaluation are needed to judge which appearance is preferable.
+
+### Build 4 screen delivery and installation
+
+Untimed checks on the 3024×1964 drawable passed accounting on both clips using both immediate submission and display-link gating. The first balanced warm timing attempt was blocked after 120 idle samples, with GPU activity often at 11% against a 10% ceiling.
+
+The signed package and the installed app were also exercised by cold, windowed smoke launches. These launches were functional checks with no idle qualification. They bypass registration, include startup and run for just two seconds. All 120 pictures were received and decoded on each launch. Every submission completed. None was rejected or failed.
+
+| Build 4 launch | Presented | Replaced | Skipped | Gaps over 25 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Packaged, mixed | 117 | 2 | 1 | 18 |
+| Installed, mixed | 115 | 2 | 3 | 17 |
+| Installed, motion | 117 | 2 | 1 | 12 |
+
+Installed playback still requires qualification for smoothness. The counts do not identify the cause of each missed presentation and do not show what the console delivered. The install verification also compared the binary byte-for-byte, checked the signature, checked the single model and confirmed all obsolete renderer arguments exit before any registration access.
+
+### Single-pass reconstruction
+
+The [cubic experiment](Experiments/Pipeline/README.md) evaluates Catmull–Rom interpolation with local extrema clamping on both luma and chroma directly in the output pass. Against the dense reference, mixed and motion RGB RMSE were 56.91 and 95.18 PQ steps respectively. Peaks were 438.35 and 487.50. The fraction of pixels with any channel differing by over four steps was 31.07% and 85.58%. All 240 frames passed the metadata checks. This is closer than the tested MetalFX path by RMSE but still a material change. Two timing preflights failed after 120 samples each. GPU utilization frequently held at 11%. No cubic timing was recorded. A further screen comparison queued after the second preflight did not start.

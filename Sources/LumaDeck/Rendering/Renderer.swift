@@ -108,13 +108,13 @@ final class Renderer: @unchecked Sendable {
     private let cache: CVMetalTextureCache
     private let compositor: VideoCompositor
     private let measure: Measure
-    private let failure: @Sendable (String) -> Void
+    private let failure: @Sendable (UInt64, String) -> Void
 
     // The lock never spans Metal, display waits, or external callbacks.
     private let lock = NSLock()
     private var mailbox = RenderMailbox()
     private var busy = false
-    private var quality: Quality = .direct
+    private var quality: Quality = .playback
 
     // Only the serial worker encodes or changes model state.
     private let worker = DispatchQueue(label: "LumaDeck.Video", qos: .userInteractive)
@@ -124,7 +124,7 @@ final class Renderer: @unchecked Sendable {
     private var skippedAfterWait = false
 
     init(layer: CAMetalLayer, measure: @escaping Measure,
-         failure: @escaping @Sendable (String) -> Void) throws {
+         failure: @escaping @Sendable (UInt64, String) -> Void) throws {
         guard let device = MTLCreateSystemDefaultDevice(), let commands = device.makeCommandQueue() else {
             throw RenderError("Metal is unavailable.")
         }
@@ -150,8 +150,6 @@ final class Renderer: @unchecked Sendable {
         // A previous GPU submission still owns its slot until completion.
     }
 
-    func setQuality(_ quality: Quality) { prepare(quality) {} }
-
     /// Prewarm on the worker. Completion runs on main on success only.
     func prepare(_ quality: Quality, completion: @escaping @Sendable () -> Void) {
         lock.withLock {
@@ -164,22 +162,16 @@ final class Renderer: @unchecked Sendable {
     }
 
     private func prewarm(_ generation: UInt64, completion: @escaping @Sendable () -> Void) {
-        // The user can change quality during startup. Follow the latest request
-        // without losing the completion that starts the session or replay.
+        // Only start playback after the matching generation has prewarmed.
         let mode = lock.withLock { mailbox.generation == generation ? quality : nil }
         guard let mode else { return }
         do {
             failedQuality = nil
-            if mode == .direct {
-                // Critical memory pressure asks for Direct. Give back the large
-                // neural scratch textures retained by each model.
-                scalers.removeAll()
-            }
-            _ = try scaler(for: mode)
+            try scaler(for: mode)?.invalidate()
         } catch {
             failedQuality = mode
             if lock.withLock({ mailbox.generation == generation && quality == mode }) {
-                failure(error.localizedDescription)
+                failure(generation, error.localizedDescription)
                 return
             }
         }
@@ -194,10 +186,14 @@ final class Renderer: @unchecked Sendable {
     }
 
     private func scaler(for mode: Quality) throws -> NeuralScaler? {
-        if mode == .direct { return nil }
-        guard mode != .adaptive else { throw RenderError("Resolve adaptive quality before rendering.") }
         if let ready = scalers[mode] { return ready }
-        let model = try NeuralScaler(device: commands.device, channels: mode == .spatial ? 8 : 16)
+        #if LUMADECK_LAB
+        if mode == .direct { return nil }
+        let channels = mode == .spatial ? 8 : 16
+        #else
+        let channels = 16
+        #endif
+        let model = try NeuralScaler(device: commands.device, channels: channels, selective: mode == .playback)
         scalers[mode] = model
         return model
     }
@@ -241,6 +237,7 @@ final class Renderer: @unchecked Sendable {
             let model = try scaler(for: mode)
             let color = try VideoColor(frame)
             if output != color.output {
+                model?.invalidate()
                 try DispatchQueue.main.sync { try color.output.apply(to: self.layer) }
                 output = color.output
             }
@@ -278,7 +275,7 @@ final class Renderer: @unchecked Sendable {
                     } else {
                         event(.failed)
                         if let self, self.lock.withLock({ self.mailbox.generation == generation }) {
-                            self.failure(completed.error?.localizedDescription ?? "GPU rendering failed.")
+                            self.failure(generation, completed.error?.localizedDescription ?? "GPU rendering failed.")
                         }
                     }
                 }
@@ -290,7 +287,7 @@ final class Renderer: @unchecked Sendable {
             command.commit()
         } catch {
             event(.failed)
-            if current() { failure(error.localizedDescription) }
+            if current() { failure(generation, error.localizedDescription) }
         }
     }
 }

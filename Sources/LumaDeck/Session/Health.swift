@@ -13,6 +13,30 @@ final class MediaHealth: @unchecked Sendable {
     private var lastPacket: Double?
     private var lastPicture: Double?
     private var packets = 0
+    private var bytes = 0
+    private var intervalStart: Double?
+    private var lostFrames = 0, recoveredFrames = 0
+
+    // Compressed video delivered by the library, including parameter sets.
+    // This excludes audio, FEC, protocol headers and missing payloads.
+    func video(_ now: Double, bytes count: Int, lost: Int32, recovered: Bool) {
+        lock.withLock {
+            lastPacket = now
+            if intervalStart == nil { intervalStart = now }
+            bytes += count
+            lostFrames += max(0, Int(lost))
+            if recovered { recoveredFrames += 1 }
+        }
+    }
+
+    func videoSample(_ now: Double) -> (mbps: Double?, lost: Int, recovered: Int) {
+        lock.withLock {
+            let duration = now - (intervalStart ?? now)
+            guard duration >= 0.5 else { return (nil, lostFrames, recoveredFrames) }
+            defer { intervalStart = now; bytes = 0 }
+            return (Double(bytes) * 8e-6 / duration, lostFrames, recoveredFrames)
+        }
+    }
     var audioCallbacks: Int { lock.withLock { packets } }
     func audio(_ now: Double) { lock.withLock { lastPacket = now; packets += 1 } }
 
@@ -32,5 +56,22 @@ enum VideoVisibility {
     static func resolve(online: Bool, replay: Bool, decoded: Bool, restricted: Bool) -> Self {
         if restricted { return .restricted }
         return decoded && (online || replay) ? .visible : .waiting
+    }
+}
+
+/// Require presentation progress independently of incoming packets or decode.
+/// A hidden window may legitimately stop receiving display callbacks.
+struct DisplayHealth {
+    private(set) var since = 0.0
+    private var grace = 0.0
+
+    mutating func reset(_ now: Double) {
+        since = now
+        grace = now
+    }
+
+    mutating func starved(_ now: Double, visible: Bool, last: Double?) -> Bool {
+        if !visible { grace = now; return false }
+        return now - max(grace, last ?? 0) >= 12
     }
 }

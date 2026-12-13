@@ -31,7 +31,7 @@ final class MetricsTests: XCTestCase {
 
     func testPresentationSeparatesHostTimesAndFailureEvents() throws {
         let t = Telemetry()
-        t.reset(generation: 4, quality: .advanced)
+        t.reset(generation: 4, quality: .playback)
         for event: FrameEvent in [.received, .decoded, .submitted, .completed(gpuMS: 9),
                                   .presented(at: 100.015625), .presented(at: 0), .presented(at: .nan),
                                   .skipped, .failed, .replaced, .rejected, .reused] {
@@ -49,23 +49,23 @@ final class MetricsTests: XCTestCase {
         XCTAssertEqual(c["completed"], 2)
         XCTAssertEqual((r["gpuMS"] as? [String: Any])?["p95"] as? Double, 9)
         XCTAssertEqual((r["arrivalToPresentationMS"] as? [String: Any])?["p50"] as? Double, 15.625)
-        XCTAssertEqual((r["gpuMSByQuality"] as? [String: [String: Any]])?["Advanced"]?["count"] as? Int, 1)
-        XCTAssertEqual(t.recommendedQuality(), .advanced)
-        t.reset(generation: 5, quality: .direct)
+        XCTAssertEqual((r["gpuMSByQuality"] as? [String: [String: Any]])?["Playback"]?["count"] as? Int, 1)
+        XCTAssertEqual(try report(t)["quality"] as? String, "Playback")
+        t.reset(generation: 5, quality: .playback)
         t.record(.received, sequence: 2, arrival: 100, generation: 4)
         XCTAssertEqual((try report(t)["counts"] as? [String: Int])?["received"], 0)
-        XCTAssertEqual(t.recommendedQuality(), .direct)
+        XCTAssertEqual(try report(t)["quality"] as? String, "Playback")
     }
 
     func testConcurrentFixedModeAccounting() throws {
         let t = Telemetry()
-        t.reset(generation: 2, quality: .advanced)
+        t.reset(generation: 2, quality: .playback)
         DispatchQueue.concurrentPerform(iterations: 512) { i in
             t.record(.received, sequence: UInt64(i), arrival: 1, generation: 2)
             t.record(.completed(gpuMS: 20), sequence: UInt64(i), arrival: 1, generation: 2)
             if i % 64 == 0 { _ = t.snapshot() }
         }
-        XCTAssertEqual(t.recommendedQuality(), .advanced)
+        XCTAssertEqual(try report(t)["quality"] as? String, "Playback")
         let c = try XCTUnwrap(try report(t)["counts"] as? [String: Int])
         XCTAssertEqual(c["received"], 512)
         XCTAssertEqual(c["completed"], 512)

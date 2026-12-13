@@ -31,7 +31,7 @@ The protobuf compiler and Python protobuf package generate build inputs. FFmpeg 
 
 ## Neural upscaling
 
-**LumaDeck uses FSRCNNX x2 8-0-4-1 and 16-0-4-1, © 2017–2021 igv, under LGPL-3.0-or-later.** This covers the [upstream GLSL shaders and weights](https://github.com/chiaki-ng/chiaki-ng/tree/f30da0aaeb96fc0026cc03683153f682352e7d7c/gui/res/shaders) and their Metal and experimental Core ML translations. The 2026-12-13 adaptation combines operations into six compute kernels. The repository includes the original sources in `Experiments/Neural/Models` and the translator in `Experiments/Neural/generate.py`. Run `Scripts/neural.sh` to regenerate the Metal sources. The Neural resource directory contains the change notice, GNU GPL v3 and GNU LGPL v3 texts alongside those sources.
+**LumaDeck uses FSRCNNX x2 8-0-4-1 and 16-0-4-1, © 2017–2021 igv, under LGPL-3.0-or-later.** This covers the [upstream GLSL shaders and weights](https://github.com/chiaki-ng/chiaki-ng/tree/f30da0aaeb96fc0026cc03683153f682352e7d7c/gui/res/shaders) and their Metal and experimental Core ML translations. The 2026-12-13 adaptation combines operations into six compute kernels and adds selective dispatch using exact luma comparisons. The experimental Winograd translations in `Experiments/Dense` use the same parameters and retain the same notices. The repository includes the original sources in `Experiments/Neural/Models` and the translator in `Experiments/Neural/generate.py`. Run `Scripts/neural.sh` to regenerate the Metal sources. The Neural resource directory contains the change notice, GNU GPL v3 and GNU LGPL v3 texts alongside those sources.
 
 ## Conditions to preserve
 

@@ -84,7 +84,16 @@ for step in range(6):
     print(f'  {dst}<half, access::write> dst [[texture(1)]],')
     if step == 4:
         print('  texture2d_array<half, access::read> skip [[texture(2)]],')
+    if args.width == 16:
+        print('#ifdef LD_SELECTIVE')
+        print('  const device uint *work [[buffer(0)]],')
+        print('#endif')
     print('  uint2 xy [[thread_position_in_grid]]) {')
+    if args.width == 16:
+        print('#ifdef LD_SELECTIVE')
+        print('  uint tile = (xy.y / 8) * ((src.get_width() + 15) / 16) + xy.x / 16;')
+        print(f'  if (!(work[tile] & {1 if step == 5 else 2}u)) return;')
+        print('#endif')
     # FP16 alone misses the existing numerical bound on a high-contrast
     # checkerboard with the 16-channel model. Keep the expensive mapping
     # passes in half, but use full precision for extraction and reconstruction.

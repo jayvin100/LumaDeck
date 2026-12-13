@@ -4,11 +4,14 @@ import CoreMedia
 import QuartzCore
 import Metal
 
-enum Quality: String, CaseIterable, Sendable {
-    case adaptive = "Adaptive"
+enum Quality: String, Sendable {
+    // The app has a single rendering path. Other cases are offline controls.
+    case playback = "Playback"
+    #if LUMADECK_LAB
     case direct = "Direct"
     case spatial = "Spatial"
     case advanced = "Advanced"
+    #endif
 }
 struct VideoFrame: @unchecked Sendable {
     let buffer: CVPixelBuffer

@@ -39,7 +39,6 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     var onDisconnect: () -> Void = {}
     var onQuit: () -> Void = {}
     var onReplay: (URL) -> Void = { _ in }
-    var onQuality: (Quality) -> Void = { _ in }
     var onLogin: (String) -> Void = { _ in }
 
     private let window: NSWindow
@@ -48,9 +47,11 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     private let model = LobbyState()
     private let home: NSHostingView<Lobby>
     private let overlay = NSTextField(labelWithString: "")
-    private var qualityItems: [Quality: NSMenuItem] = [:]
     private var transitioning = false
     private var pendingFullscreen: Bool?
+    var expectsPresentation: Bool {
+        window.isVisible && window.occlusionState.contains(.visible) && !transitioning && videoVisible
+    }
     private var videoVisible: Bool { home.isHidden }
 
     override init() {
@@ -135,10 +136,6 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     func diagnostics(_ text: String) { overlay.stringValue = text }
     func setController(_ present: Bool) { model.controller = present }
 
-    func setQuality(_ mode: Quality) {
-        for (quality, item) in qualityItems { item.state = quality == mode ? .on : .off }
-    }
-
     // Closing the window and explicit Quit are intentionally separate actions.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         model.prompt = nil
@@ -201,10 +198,6 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
             edit.addItem(withTitle: label, action: selector, keyEquivalent: key)
         }
         let video = menu("Video")
-        for mode in Quality.allCases {
-            qualityItems[mode] = action(video, mode.rawValue, #selector(selectQuality(_:)))
-        }
-        video.addItem(.separator())
         action(video, "Show Diagnostics", #selector(toggleDiagnostics(_:)), "i")
         video.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
             .keyEquivalentModifierMask = [.command, .control]
@@ -226,12 +219,6 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     @objc private func disconnect() { model.prompt = nil; onDisconnect() }
     @objc private func connect() { show(); onConnect() }
     @objc private func pair() { show(); model.prompt = .pair }
-
-    @objc private func selectQuality(_ sender: NSMenuItem) {
-        guard let mode = qualityItems.first(where: { $0.value === sender })?.key else { return }
-        setQuality(mode)
-        onQuality(mode)
-    }
 
     @objc private func toggleDiagnostics(_ sender: NSMenuItem) {
         overlay.isHidden.toggle()

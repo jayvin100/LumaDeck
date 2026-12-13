@@ -17,6 +17,8 @@ uint32_t ld_audio_push(LDAudio *stream, const int16_t *pcm, uint32_t frames);
 uint32_t ld_audio_pull(LDAudio *stream, int16_t *output, uint32_t frames);
 uint64_t ld_audio_underruns(const LDAudio *stream);
 uint64_t ld_audio_dropped(const LDAudio *stream);
+// Non-padding PCM frames pulled by the output consumer. Excludes discarded backlog.
+uint64_t ld_audio_rendered(const LDAudio *stream);
 
 // Serialized control queue only. Starting is optional for offline use.
 int32_t ld_audio_start(LDAudio *stream);

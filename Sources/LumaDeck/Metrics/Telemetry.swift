@@ -11,11 +11,9 @@ final class Telemetry: @unchecked Sendable {
     }
 
     private struct Summary: Encodable {
-        let version = 1
+        let version = 2
         let generation: UInt64
-        let quality, effectiveQuality, thermal, memoryPressure: String
-        let transitions: Int
-        let lastTransition: String
+        let quality, thermal, memoryPressure: String
         let elapsedSeconds: Double
         let counts: Counts
         let gpuMS, arrivalToPresentationMS, presentationIntervalMS: Timing.Summary
@@ -23,36 +21,21 @@ final class Telemetry: @unchecked Sendable {
         let presentedPerReceived: Double?
     }
 
-    private struct Submission {
-        let sequence: UInt64
-        let mode: Quality
-        let epoch: Int
-    }
-
     private struct Session {
         let generation: UInt64
         let requested: Quality
         let start: Double
-        var controller: QualityController
         var counts = Counts()
         var gpu = Timing(), latency = Timing(), cadence = Timing()
-        var gpuByMode: [Quality: Timing] = [:]
         var lastPresented = 0.0, lastArrival = 0.0
-        // A bounded tag table lets late GPU callbacks retain their original
-        // quality across adaptive switches. Unknown tags remain unattributed.
-        var tags = [Submission?](repeating: nil, count: 128)
 
         init(generation: UInt64, quality: Quality, now: Double) {
             self.generation = generation
             requested = quality
             start = now
-            controller = QualityController(quality, now: now)
         }
 
-        mutating func observe(_ event: FrameEvent, sequence: UInt64, arrival: Double) {
-            let index = Int(sequence % UInt64(tags.count))
-            let tag = tags[index].flatMap { $0.sequence == sequence ? $0 : nil }
-            let adaptive = requested == .adaptive && (tag == nil || tag?.epoch == controller.transitions)
+        mutating func observe(_ event: FrameEvent, arrival: Double) {
             switch event {
             case .received: counts.received += 1
             case .decoded: counts.decoded += 1
@@ -60,10 +43,8 @@ final class Telemetry: @unchecked Sendable {
             case .reused: counts.reused += 1
             case .replaced:
                 counts.replaced += 1
-                if adaptive { controller.drop() }
             case .submitted:
                 counts.submitted += 1
-                tags[index] = Submission(sequence: sequence, mode: controller.current, epoch: controller.transitions)
             case .completed(let ms):
                 counts.completed += 1
                 guard ms.isFinite, ms > 0, ms < 86_400_000 else {
@@ -71,18 +52,13 @@ final class Telemetry: @unchecked Sendable {
                     return
                 }
                 gpu.add(ms)
-                if let tag { gpuByMode[tag.mode, default: Timing()].add(ms) }
-                if adaptive { controller.completed(ms) }
             case .skipped:
                 counts.skipped += 1
-                if adaptive { controller.drop() }
             case .failed:
                 counts.failed += 1
-                if adaptive { controller.drop() }
             case .presented(let time):
                 guard time.isFinite, time > 0 else {
                     counts.skipped += 1
-                    if adaptive { controller.drop() }
                     return
                 }
                 counts.presented += 1
@@ -94,14 +70,7 @@ final class Telemetry: @unchecked Sendable {
                 if lastPresented > 0 {
                     let interval = time - lastPresented
                     cadence.add(interval * 1_000)
-                    // A cadence proxy for 60 Hz, not a scheduled deadline.
-                    // Don't penalize a matching 30 Hz source or a network gap.
-                    if interval > 0.025 {
-                        counts.gapsOver25ms += 1
-                        if adaptive, arrival > lastArrival, arrival - lastArrival < 0.025 {
-                            controller.gap()
-                        }
-                    }
+                    if interval > 0.025 { counts.gapsOver25ms += 1 }
                 }
                 lastPresented = time
                 lastArrival = arrival
@@ -111,7 +80,7 @@ final class Telemetry: @unchecked Sendable {
 
     private let lock = NSLock()
     private var earliestArrival = 0.0
-    private var session = Session(generation: 0, quality: .adaptive, now: CACurrentMediaTime())
+    private var session = Session(generation: 0, quality: .playback, now: CACurrentMediaTime())
     private var memory: DispatchSource.MemoryPressureEvent = .normal
     private let pressure = DispatchSource.makeMemoryPressureSource(
         eventMask: [.normal, .warning, .critical], queue: .global(qos: .utility))
@@ -138,17 +107,7 @@ final class Telemetry: @unchecked Sendable {
     func record(_ event: FrameEvent, sequence: UInt64, arrival: Double, generation: UInt64) {
         lock.withLock {
             guard session.generation == generation, arrival >= earliestArrival else { return }
-            session.observe(event, sequence: sequence, arrival: arrival)
-        }
-    }
-
-    func recommendedQuality() -> Quality {
-        let thermal = ProcessInfo.processInfo.thermalState
-        return lock.withLock {
-            if session.requested == .adaptive {
-                session.controller.update(now: CACurrentMediaTime(), thermal: thermal, memory: memory)
-            }
-            return session.controller.current
+            session.observe(event, arrival: arrival)
         }
     }
 
@@ -164,15 +123,19 @@ final class Telemetry: @unchecked Sendable {
         return lock.withLock {
             let c = session.counts
             let pressure = memory.contains(.critical) ? "critical" : memory.contains(.warning) ? "warning" : "normal"
-            var perMode: [String: Timing.Summary] = [:]
-            for (mode, timing) in session.gpuByMode { perMode[mode.rawValue] = timing.summary }
             return Summary(generation: session.generation, quality: session.requested.rawValue,
-                           effectiveQuality: session.controller.current.rawValue,
-                           thermal: thermal, memoryPressure: pressure, transitions: session.controller.transitions,
-                           lastTransition: session.controller.lastReason, elapsedSeconds: CACurrentMediaTime() - session.start,
+                           thermal: thermal, memoryPressure: pressure, elapsedSeconds: CACurrentMediaTime() - session.start,
                            counts: c, gpuMS: session.gpu.summary, arrivalToPresentationMS: session.latency.summary,
-                           presentationIntervalMS: session.cadence.summary, gpuMSByQuality: perMode,
+                           presentationIntervalMS: session.cadence.summary, gpuMSByQuality: [session.requested.rawValue: session.gpu.summary],
                            presentedPerReceived: c.received > 0 ? Double(c.presented) / Double(c.received) : nil)
+        }
+    }
+
+    func lastPresentation(generation: UInt64, since: Double) -> Double? {
+        lock.withLock {
+            guard session.generation == generation, session.lastPresented > 0,
+                  session.lastArrival >= since else { return nil }
+            return session.lastPresented
         }
     }
 
@@ -187,7 +150,7 @@ final class Telemetry: @unchecked Sendable {
         let s = summary(), c = s.counts
         func ms(_ x: Double?) -> String { x.map { String(format: "%.2f", $0) } ?? "—" }
         return """
-        \(s.effectiveQuality) · thermal \(s.thermal) · memory \(s.memoryPressure)
+        Thermal \(s.thermal) · memory \(s.memoryPressure)
         Received \(c.received) · decoded \(c.decoded) · presented \(c.presented)
         Replaced \(c.replaced) · skipped \(c.skipped) · errors \(c.failed)
         GPU p95 \(ms(s.gpuMS.p95)) ms · arrival to display p50 \(ms(s.arrivalToPresentationMS.p50)) ms

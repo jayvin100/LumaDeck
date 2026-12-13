@@ -18,7 +18,10 @@ swift Scripts/icon.swift .build/LumaDeck.iconset
 iconutil -c icns .build/LumaDeck.iconset -o "$resources/LumaDeck.icns"
 plutil -lint "$contents/Info.plist"
 test "$(lipo -archs "$contents/MacOS/LumaDeck")" = arm64
-for shader in FSRCNNX-8.metal FSRCNNX-16.metal Video.metal; do
+# SwiftPM also builds the numerical tests. Package only the playback model.
+find "$resources/LumaDeck_LumaDeck.bundle" -name FSRCNNX-8.metal -type f -delete
+test -z "$(find "$resources" -name FSRCNNX-8.metal)"
+for shader in FSRCNNX-16.metal Changes.metal Video.metal; do
   test -n "$(find "$resources" -name "$shader" -size +0c)"
 done
 if otool -L "$contents/MacOS/LumaDeck" | tail -n +2 | grep -Ev '^[[:space:]]+(/usr/lib/|/System/Library/|@rpath/libswift)'; then

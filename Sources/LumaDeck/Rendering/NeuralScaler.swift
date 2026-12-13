@@ -46,20 +46,77 @@ final class NeuralScaler {
         }
     }
 
+    // Only the completed final luma image persists as valid output. Ping and
+    // pong are scratch. Each selected output needs all its upstream work.
+    private struct Masks {
+        let previous, dirty, work: MTLBuffer
+        let tiles: MTLSize
+        let format: MTLPixelFormat
+        init(_ source: MTLTexture) throws {
+            let nx = (source.width + 15) / 16, ny = (source.height + 7) / 8
+            let flags = nx * ny * MemoryLayout<UInt32>.stride
+            let bytes = source.width * source.height * MemoryLayout<Float>.stride
+            guard let previous = source.device.makeBuffer(length: bytes, options: .storageModePrivate),
+                  let dirty = source.device.makeBuffer(length: flags, options: .storageModePrivate),
+                  let work = source.device.makeBuffer(length: flags, options: .storageModePrivate)
+            else { throw Failure.allocation }
+            self.previous = previous
+            self.dirty = dirty
+            self.work = work
+            tiles = MTLSize(width: nx, height: ny, depth: 1)
+            format = source.pixelFormat
+        }
+    }
+
+    private final class Completion: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ready = false
+        var succeeded: Bool { lock.withLock { ready } }
+        func finish(_ status: MTLCommandBufferStatus) {
+            lock.withLock { ready = status == .completed }
+        }
+    }
+
     private let device: MTLDevice
     private let channels: Int
     private let layers: [MTLComputePipelineState]
     private var scratch: Scratch?
+    private let compare, expand: MTLComputePipelineState?
+    private var masks: Masks?
+    private var last: Completion?
 
-    init(device: MTLDevice, channels: Int) throws {
+    func invalidate() { last = nil }
+
+    #if DEBUG
+    // Exposed only in debug builds for an independent mask readback.
+    var workMaskForTesting: MTLBuffer? { masks?.work }
+    #endif
+
+    init(device: MTLDevice, channels: Int, selective: Bool = false, resourcePrefix: String = "FSRCNNX") throws {
+        guard !selective || channels == 16 else { throw Failure.invalidChannels }
         guard channels == 8 || channels == 16 else { throw Failure.invalidChannels }
-        guard let url = Bundle.module.url(forResource: "FSRCNNX-\(channels)",
+        guard let url = Bundle.module.url(forResource: "\(resourcePrefix)-\(channels)",
                                           withExtension: "metal", subdirectory: "Neural") else {
             throw Failure.missingModel
         }
         self.device = device
         self.channels = channels
-        let library = try device.makeLibrary(source: String(contentsOf: url, encoding: .utf8), options: nil)
+        var source = try String(contentsOf: url, encoding: .utf8)
+        if selective {
+            guard let changes = Bundle.module.url(forResource: "Changes", withExtension: "metal",
+                                                  subdirectory: "Neural") else { throw Failure.missingModel }
+            source = "#define LD_SELECTIVE 1\n" + source + "\n" + (try String(contentsOf: changes, encoding: .utf8))
+        }
+        let library = try device.makeLibrary(source: source, options: nil)
+        if selective {
+            guard let detect = library.makeFunction(name: "compareLuma"),
+                  let grow = library.makeFunction(name: "expandChanges") else { throw Failure.missingKernel }
+            compare = try device.makeComputePipelineState(function: detect)
+            expand = try device.makeComputePipelineState(function: grow)
+        } else {
+            compare = nil
+            expand = nil
+        }
         layers = try (0..<6).map { index in
             guard let function = library.makeFunction(name: "layer\(index)") else { throw Failure.missingKernel }
             return try device.makeComputePipelineState(function: function)
@@ -81,12 +138,38 @@ final class NeuralScaler {
         } else {
             work = try Scratch(device: device, width: source.width, height: source.height, channels: channels)
             scratch = work
+            masks = nil
+            invalidate()
+        }
+        if compare != nil, masks?.format != source.pixelFormat {
+            masks = try Masks(source)
+            invalidate()
         }
 
         guard let encoder = command.makeComputeCommandEncoder(dispatchType: .serial) else { throw Failure.encoder }
         encoder.label = "FSRCNNX \(channels)"
         let grid = MTLSize(width: source.width, height: source.height, depth: 1)
         let group = MTLSize(width: 16, height: 8, depth: 1)
+        if let masks, let compare, let expand {
+            // Every accepted command owns its own completion token. A command
+            // discarded before commit cannot publish a usable reference.
+            let cold: UInt32 = last?.succeeded == true ? 0 : 1
+            let token = Completion()
+            last = token
+            command.addCompletedHandler { token.finish($0.status) }
+            var layout = SIMD4<UInt32>(UInt32(masks.tiles.width), UInt32(masks.tiles.height), cold, 0)
+            encoder.setComputePipelineState(compare)
+            encoder.setTexture(source, index: 0)
+            encoder.setBuffer(masks.previous, offset: 0, index: 0)
+            encoder.setBuffer(masks.dirty, offset: 0, index: 1)
+            encoder.setBytes(&layout, length: MemoryLayout.size(ofValue: layout), index: 2)
+            encoder.dispatchThreadgroups(masks.tiles, threadsPerThreadgroup: group)
+            encoder.setComputePipelineState(expand)
+            encoder.setBuffer(masks.work, offset: 0, index: 0)
+            encoder.dispatchThreads(masks.tiles, threadsPerThreadgroup: group)
+            // Serial dispatch and tracked resources keep the current frame's
+            // mask at buffer(0) through all six layers.
+        }
         func dispatch(_ layer: Int, _ input: MTLTexture, _ output: MTLTexture) {
             encoder.setComputePipelineState(layers[layer])
             encoder.setTexture(input, index: 0)

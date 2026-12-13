@@ -8,7 +8,9 @@ https://github.com/chiaki-ng/chiaki-ng/tree/f30da0aaeb96fc0026cc03683153f682352e
 
 LumaDeck's 2026-12-13 adaptation translates the GLSL layers into Metal
 compute kernels, shares sample loads and combines the final residual and
-shuffle operations with adjacent layers. The translation retains the same
+shuffle operations with adjacent layers. It adds selective evaluation
+of changed regions. The offline Winograd translations under
+Experiments/Dense retain the same model parameters. The translation retains the same
 LGPL terms and copyright notice. No trained channels were pruned.
 The project includes source under Experiments/Neural/Models and the
 translator under Experiments/Neural/generate.py. Rebuild the Metal

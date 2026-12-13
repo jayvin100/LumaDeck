@@ -13,7 +13,7 @@ struct LDAudio {
     AudioUnit unit;
     // Only the producer advances written, only the consumer advances read.
     // A release publishes completed copies to the other end of the ring.
-    _Atomic uint64_t written, read, overruns, underruns, trimmed;
+    _Atomic uint64_t written, read, overruns, underruns, trimmed, rendered;
     uint64_t lastOverrun;
     bool primed;
     int16_t samples[capacity * 2];
@@ -91,8 +91,14 @@ uint32_t ld_audio_pull(LDAudio *s, int16_t *output, uint32_t frames)
             s->primed = false;
         }
     }
+    atomic_fetch_add_explicit(&s->rendered, count, memory_order_relaxed);
     atomic_store_explicit(&s->read, r + count, memory_order_release);
     return count;
+}
+
+uint64_t ld_audio_rendered(const LDAudio *s)
+{
+    return atomic_load_explicit(&s->rendered, memory_order_relaxed);
 }
 
 uint64_t ld_audio_underruns(const LDAudio *s)

@@ -1,4 +1,5 @@
 """Generate a local synthetic HDR10 elementary stream. No recording is needed."""
+import argparse
 import array
 import hashlib
 import json
@@ -32,7 +33,7 @@ def words(values):
     return data.tobytes()
 
 
-def pattern():
+def pattern(motion=False):
     # The top row exercises near-black steps, diffuse white and specular highlights.
     levels = [0, .001, .005, .01, .05, .1, .5, 1, 2, 5, 10, 50, 100, 203, 400, 1000]
     steps = words(yuv(n, n, n)[0] for n in levels for _ in range(WIDTH // len(levels)))
@@ -57,6 +58,17 @@ def pattern():
     highlight = words([yuv(1000, 1000, 1000)[0]])
     cursor = highlight * 2 + words([64]) * 28 + highlight * 2
     for i in range(COUNT):
+        if motion:
+            # Full-field scroll. Move all regions every source tick, reverse
+            # direction across bands and change chroma across the whole image.
+            # Deliberately hostile to exact tile reuse.
+            for band in range(9):
+                shift = 2 * ((13 + band * 2) * (i if band % 2 else -i) % WIDTH)
+                block = [detail[(j + 3 * i + 7 * band) % 32] for j in range(24)]
+                yield b''.join(row[shift:] + row[:shift] for row in block) * 5
+            yield words([496 + i % 32]) * (WIDTH * HEIGHT // 4)
+            yield words([528 - i % 32]) * (WIDTH * HEIGHT // 4)
+            continue
         # 60 Hz motion, then paired source frames, then a still. Lossy encoding
         # means these repeats alone do not prove decoded pixel equality.
         t = i if i < 60 else min(104, i & ~1)
@@ -72,7 +84,7 @@ def pattern():
             yield neutral[:120 * WIDTH] + plane + neutral[120 * WIDTH:]
 
 
-def encode(path):
+def encode(path, motion=False):
     params = ("pools=none:frame-threads=1:wpp=0:bframes=0:aud=1:repeat-headers=1:info=0:"
               "open-gop=0:keyint=60:scenecut=0:rc-lookahead=0:log-level=error:"
               "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:range=limited:"
@@ -83,7 +95,7 @@ def encode(path):
             "-framerate", "60", "-i", "pipe:0", "-c:v", "libx265", "-profile:v", "main10",
             "-preset", "ultrafast", "-qp", "16", "-x265-params", params, "-f", "hevc", str(path)]
     with subprocess.Popen(args, stdin=subprocess.PIPE) as process:
-        for block in pattern():
+        for block in pattern(motion):
             process.stdin.write(block)
         process.stdin.close()
         if process.wait() != 0:
@@ -115,11 +127,15 @@ def verify(path):
 
 
 if __name__ == "__main__":
-    destination = pathlib.Path(sys.argv[1]).absolute()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("destination", type=pathlib.Path)
+    parser.add_argument("--motion", action="store_true")
+    args = parser.parse_args()
+    destination = args.destination.absolute()
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         generated = pathlib.Path(tmp) / "test.hevc"
-        encode(generated)
+        encode(generated, args.motion)
         digest = verify(generated)
         generated.replace(destination)
     print(f"Verified {COUNT} frames of 1080p60 Main 10 PQ. SHA-256 {digest}  {destination}")

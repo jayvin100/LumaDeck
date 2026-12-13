@@ -263,11 +263,9 @@ static void display_restriction(void *context, bool restricted) {
 }
 
 static bool video_received(uint8_t *bytes, size_t count, int32_t lost, bool recovered, void *context) {
-    (void)lost;
-    (void)recovered;
     LDSession *s = context;
     // The parameter sets may arrive before CHIAKI_EVENT_CONNECTED.
-    return atomic_load(&s->phase) == Ended || s->cb.video(s->cb.context, bytes, count);
+    return atomic_load(&s->phase) == Ended || s->cb.video(s->cb.context, bytes, count, lost, recovered);
 }
 
 static void audio_format(uint32_t channels, uint32_t rate, void *context) {

@@ -9,9 +9,8 @@ Experiments/Reuse/run.sh
 Experiments/Apple/run.sh verify
 Scripts/fixture.sh
 Experiments/Pipeline/run.sh verify Direct
-for q in Spatial Advanced; do .build/offscreen/measure "$q" .build/fixture.hevc verify; done
+for q in Spatial Advanced Playback; do .build/offscreen/measure "$q" .build/fixture.hevc verify; done
+.build/offscreen/measure Playback .build/fixture.hevc exact
 Experiments/Presentation/run.sh build
 Scripts/package.sh
-for q in Direct Spatial Advanced; do
-  .build/LumaDeck.app/Contents/MacOS/LumaDeck --smoke .build/fixture.hevc "$q"
-done
+.build/LumaDeck.app/Contents/MacOS/LumaDeck --smoke .build/fixture.hevc Playback

@@ -83,6 +83,7 @@ final class AudioTests: XCTestCase {
         XCTAssertEqual(ld_audio_pull(ring, &output, 480), 480)
         XCTAssertEqual(output, Array(input[1440..<1920]))
         XCTAssertEqual(ld_audio_dropped(ring), 8193 + 1440)
+        XCTAssertEqual(ld_audio_rendered(ring), 480)
     }
 
     func testInvalidFormatsAndRepeatedStopWithoutOpeningDevice() {
@@ -90,10 +91,13 @@ final class AudioTests: XCTestCase {
         XCTAssertNil(ld_audio_create(48000, 0))
         XCTAssertNil(ld_audio_create(48000, 3))
         let sound = SoundOutput()
+        XCTAssertEqual(sound.status, "waiting")
         sound.configure(rate: 0, channels: 2)
+        XCTAssertEqual(sound.status, "unsupported format")
         sound.push([100, 200], frames: 1)
         sound.stop()
         sound.stop()
+        XCTAssertEqual(sound.status, "stopped")
         XCTAssertEqual(sound.underruns, 0)
         XCTAssertEqual(sound.droppedFrames, 0)
     }

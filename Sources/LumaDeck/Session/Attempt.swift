@@ -12,14 +12,16 @@ final class Attempt: @unchecked Sendable {
     let sound = SoundOutput()
     let health: MediaHealth
     let decoder: VideoDecoder
+    private let validation: Bool
     private let send: @Sendable (Notice) -> Void
     private let queue = DispatchQueue(label: "LumaDeck.transport", qos: .userInitiated)
     private let cancellation = NSLock()
     private var retiring = false
     private var handle: OpaquePointer? // confined to queue
 
-    init(id: UInt64, health: MediaHealth, decoder: VideoDecoder, send: @escaping @Sendable (Notice) -> Void) {
+    init(id: UInt64, health: MediaHealth, decoder: VideoDecoder, validation: Bool = false, send: @escaping @Sendable (Notice) -> Void) {
         self.id = id
+        self.validation = validation
         self.health = health
         self.decoder = decoder
         self.send = send
@@ -42,11 +44,11 @@ final class Attempt: @unchecked Sendable {
             default: owner.send(.lost("Remote Play ended or the console declined the session.", retry: false))
             }
         }
-        cb.video = { ptr, bytes, count in
+        cb.video = { ptr, bytes, count, lost, recovered in
             guard let bytes, count > 0 else { return false }
             let now = CACurrentMediaTime()
             let owner = Attempt.owner(ptr)
-            owner.health.touch(now)
+            owner.health.video(now, bytes: count, lost: lost, recovered: recovered)
             return owner.decoder.push(UnsafeRawBufferPointer(start: bytes, count: count), arrival: now)
         }
         cb.audioFormat = { ptr, rate, channels in Attempt.owner(ptr).sound.configure(rate: rate, channels: channels) }
@@ -79,6 +81,10 @@ final class Attempt: @unchecked Sendable {
         let now = CACurrentMediaTime()
         switch state {
         case 1:
+            guard WakeCheck.mayStartSession(validation: validation, sentWake: wakeDeadline != nil) else {
+                send(.lost("Console became active before our wake request. Check cancelled.", retry: false))
+                return
+            }
             handle = ld_start(registration.host, Array(registration.registrationKey),
                               Array(registration.sessionKey), callbacks)
             if handle == nil { send(.lost("Remote Play could not start.", retry: true)) }

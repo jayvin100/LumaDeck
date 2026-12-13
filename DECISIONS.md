@@ -14,12 +14,12 @@ Use the standalone LumaDeck repository, `app.lumadeck.local`, the user Applicati
 
 The earlier fork's retry join is important. Match the lifetime guarantee with a distinct worker per attempt. The current upstream emits quit before the worker returns. A separate parameter-set header can arrive before the prior frame is flushed. Neither boundary can be inferred from GUI state. Use independent reducer, transport and decoding tests. Explicit connected Quit owns rest intent. A Mac wake requires deliberate reconnect to avoid turning on the console unattended.
 
-## 4. Hardware-backed rendering with a conservative initial preset
+## 4. One playback renderer
 
-Start with fixed Spatial. Keep both neural models intact and selectable. The Advanced checkerboard failure motivated mixed precision in the first and last kernels. There is no measured winner yet. Arrival-driven work and a newest-frame mailbox bound latency while preserving compressed picture dependencies. Compare display-link pacing using measured presentation deadlines before replacing this path.
+Build 3 exposed the two model sizes as player choices. The owner clarified that everyday play should have one profile. Build 4 ignores old quality preferences, has no quality menu and uses the full 16-channel model. The lighter model and dense 16-channel reference compile only in separate labs. The installation omits the lighter weights and the adaptive experiment is test-only. The checkerboard failure motivated mixed precision in the first and last kernels. Arrival-driven work and a newest-frame mailbox bound latency while preserving compressed picture dependencies. Compare display-link pacing using measured presentation deadlines before replacing this path.
 
-Use runtime Metal source compilation because the optional command-line Metal component is absent. Prewarm shaders on the rendering worker before playing. A model switch can still cause a stall. Spatial luma scaling is only one contributor to visual quality. Bilinear chroma and final resampling are the initial baseline. Evaluate alternate filters on matched moving material.
+Use runtime Metal source compilation because the optional command-line Metal component is absent. Prewarm shaders on the rendering worker before playing. Luma scaling is only one contributor to visual quality. Bilinear chroma and final resampling are the initial baseline. Evaluate alternate filters on matched moving material.
 
 ## 5. Keep experimental features isolated until they earn adoption
 
-Exact frame comparisons, Core ML inference and MetalFX have standalone implementations. Queueing costs and color integrity must be compared in a full pipeline. No adaptive decision can treat a thermal pressure category as a temperature or a device preference as proof of execution. See [experiments](EXPERIMENTS.md).
+Whole-frame comparisons, Core ML inference, Winograd convolutions and MetalFX have standalone implementations. The production candidate compares only inputs to the luma model and still composites every image. Its dependency radius and exactness checks are documented in [the neural lab](Experiments/Neural/README.md). Queueing costs and color integrity must be compared in a full pipeline. No adaptive decision can treat a thermal pressure category as a temperature or a device preference as proof of execution. See [experiments](EXPERIMENTS.md).
