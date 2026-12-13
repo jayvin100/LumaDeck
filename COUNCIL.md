@@ -79,4 +79,13 @@ Compare back-to-back capacity separately from paced deadline delivery. Test mini
 
 ## The Council · build 9 review scope
 
-All fresh reviewers received the owner brief with private details removed, common tree `cf6f17b506afb6fd9ef2dc4432dff23b4b61a159` at `dd6fc9d`, full-pipeline scope and extra-high reasoning. The requested models were Gemini 4 Neon, Fable 5.2, Opus 5.5 and Astra 6.3. Each lead may use fresh additional reviewers. Compare independent proposals against the same criteria for image quality, actual presentation timing, latency, energy and sustained stability. The installed build adds fixes for rollover and shutdown after the review snapshot. Check all findings against the current source and measurements before applying them.
+The Council has four seats. Each lead and its fresh subagents must use extra-high reasoning and the same model for that seat.
+
+1. Google Gemini 4 Neon
+2. Claude Opus 5.5
+3. Claude Fable 5.2
+4. Codex GPT Astra 6.3
+
+Every reviewer independently evaluates the entire playback pipeline using the same redacted owner brief and tree `cf6f17b506afb6fd9ef2dc4432dff23b4b61a159` at `dd6fc9d`. Confirm which subagents participated and flag any missing coverage. Consolidate each model's reports into one position and preserve disagreements within each team. Extra reports give a seat no additional weight.
+
+Compare the evidence for image quality, actual presentation timing, latency, energy and sustained stability. The installed build adds fixes for rollover and shutdown after the review snapshot. Check all findings against the current source and measurements before applying them.
