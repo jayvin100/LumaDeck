@@ -44,15 +44,25 @@ final class PlaybackRecorderTests: XCTestCase {
         let recorder = PlaybackRecorder(telemetry: t, archive: writer, clock: { c.now })
         recorder.start(attempt: nil)
         recorder.start(attempt: nil)
+        let dense = ProcessInfo.processInfo.environment["LUMADECK_LONG_RECORDING_TEST"] == "1"
+        let frames = dense ? 3600 : 2
         for minute in 0..<360 {
             if minute == 2 { t.beginTrial { c.now } }
-            emit(t, UInt64(minute * 2), at: c.now + 0.1)
-            emit(t, UInt64(minute * 2 + 1), at: c.now + 59.95)
-            c.now += 60
-            recorder.tick(attempt: nil, visible: true)
-            if minute == 2 { XCTAssertEqual(t.finishTrial()?.counts.presented, 2) }
+            let start = c.now
+            for i in 0..<frames {
+                emit(t, UInt64(minute * frames + i), at: start + Double(i) * 60 / Double(frames))
+                if dense && (i + 1).isMultiple(of: 60) {
+                    c.now += 1
+                    recorder.tick(attempt: nil, visible: true)
+                }
+            }
+            if !dense {
+                c.now += 60
+                recorder.tick(attempt: nil, visible: true)
+            }
+            if minute == 2 { XCTAssertEqual(t.finishTrial()?.counts.presented, frames) }
         }
-        emit(t, 720, at: c.now + 0.5)
+        emit(t, UInt64(360 * frames), at: c.now + 0.5)
         c.now += 13.25
         recorder.stop(attempt: nil)
         recorder.stop(attempt: nil)
@@ -65,7 +75,7 @@ final class PlaybackRecorderTests: XCTestCase {
         for report in saved.dropLast() {
             XCTAssertEqual(report["videoSeconds"] as? Double, 60)
             XCTAssertEqual(report["settled"] as? Bool, true)
-            XCTAssertEqual(try counts(report)["presented"], 2)
+            XCTAssertEqual(try counts(report)["presented"], frames)
         }
         let last = try XCTUnwrap(saved.last)
         XCTAssertEqual(last["videoSeconds"] as? Double, 13.25)
@@ -105,6 +115,38 @@ final class PlaybackRecorderTests: XCTestCase {
         XCTAssertEqual(try data.map { try counts($0)["received"] }, [1, 1, 1])
         XCTAssertEqual(try data.map { try counts($0)["adjacentPairs"] }, [0, 1, 0])
         XCTAssertTrue(data.allSatisfy { $0["settled"] as? Bool == true })
+    }
+
+    @MainActor
+    func testTimestampBeforeRolloverCanArriveAfterItAndQuitDrainsEarlierSources() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let t = Telemetry(), c = Clock()
+        let recorder = PlaybackRecorder(telemetry: t, archive: PlaybackArchive(root: folder), clock: { c.now })
+        recorder.start(attempt: nil)
+        emit(t, 1, at: 69.96)
+        c.now = 70
+        recorder.tick(attempt: nil, visible: true)
+        // No newer source has been admitted. An apparent settled state is insufficient.
+        c.now = 70.1
+        recorder.tick(attempt: nil, visible: true)
+        emit(t, 2, at: 69.99)
+        for event: FrameEvent in [.received, .decoded, .submitted] {
+            t.record(event, sequence: 3, arrival: 70.2, generation: 0)
+        }
+        c.now = 70.21
+        recorder.freeze(attempt: nil)
+        XCTAssertFalse(recorder.finish(force: false))
+        emit(t, 4, at: 70.22) // input after cutoff must be ignored
+        t.record(.completed(gpuMS: 6), sequence: 3, arrival: 70.2, generation: 0)
+        t.record(.presented(at: 70.23), sequence: 3, arrival: 70.2, generation: 0)
+        XCTAssertTrue(recorder.finish(force: false))
+        recorder.archive.flush()
+        let parts = try reports(folder)
+        XCTAssertEqual(try parts.map { try counts($0)["presented"] }, [2, 1])
+        XCTAssertEqual(try parts.map { try counts($0)["received"] }, [2, 1])
+        XCTAssertTrue(parts.allSatisfy { $0["settled"] as? Bool == true })
+        XCTAssertEqual(try XCTUnwrap(parts.last?["videoSeconds"] as? Double), 0.21, accuracy: 0.0001)
     }
 
     @MainActor

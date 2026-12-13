@@ -169,6 +169,7 @@ final class Telemetry: @unchecked Sendable {
     private var trial: Session?
     private var recording: Session?
     private var previous: Session?
+    private var stopBoundary: Double?
 
     private func section(at now: Double) -> Session {
         var part = Session(generation: session.generation, quality: session.requested, now: now)
@@ -188,7 +189,7 @@ final class Telemetry: @unchecked Sendable {
     // preceding minute are draining. The lock is shared with frame admission.
     func openSection(clock: () -> Double = CACurrentMediaTime) -> Double {
         lock.withLock {
-            precondition(previous == nil)
+            precondition(previous == nil && stopBoundary == nil)
             let boundary = clock()
             previous = recording
             recording = section(at: boundary)
@@ -204,20 +205,42 @@ final class Telemetry: @unchecked Sendable {
 
     func drainSection(force: Bool) -> Window? {
         let closed: Session? = lock.withLock {
-            guard let pending = previous, force || pending.counts.settled else { return nil }
+            // Input is serialized. Until the first newer source is admitted,
+            // an older one can still be between timestamping and .received.
+            guard let pending = previous, force ||
+                (pending.counts.settled && (recording?.counts.received ?? 0) > 0) else { return nil }
             previous = nil
             return pending
         }
         return closed.map(Self.snapshot)
     }
 
-    func closeSection(clock: () -> Double = CACurrentMediaTime) -> (Double, Window)? {
-        let closed: (Double, Session)? = lock.withLock {
-            guard let active = recording else { return nil }
-            recording = nil
-            return (clock(), active)
+    func freezeRecording(clock: () -> Double = CACurrentMediaTime) -> Double {
+        lock.withLock {
+            let now = clock()
+            stopBoundary = now
+            return now
         }
-        return closed.map { ($0.0, Self.snapshot($0.1)) }
+    }
+
+    // Called after transport join and decoder drain. Presentation callbacks
+    // for earlier sources may still be in flight on the render worker.
+    var recordingSettled: Bool {
+        lock.withLock {
+            func done(_ part: Session?) -> Bool {
+                guard let c = part?.counts else { return true }
+                return c.received == 0 || c.settled
+            }
+            return done(previous) && done(recording)
+        }
+    }
+
+    func closeSection() -> Window? {
+        let closed: Session? = lock.withLock {
+            defer { recording = nil; stopBoundary = nil }
+            return recording
+        }
+        return closed.map(Self.snapshot)
     }
 
     @discardableResult
@@ -262,6 +285,7 @@ final class Telemetry: @unchecked Sendable {
             trial = nil
             previous = nil
             recording = nil
+            stopBoundary = nil
             earliestArrival = rejectEarlier ? now : 0
             session = Session(generation: generation, quality: quality, now: now)
         }
@@ -274,7 +298,7 @@ final class Telemetry: @unchecked Sendable {
             if let start = trial?.start, arrival >= start, arrival < start + Self.trialDuration {
                 trial?.observe(event, sequence: sequence, arrival: arrival)
             }
-            guard let boundary = recording?.start else { return }
+            guard let boundary = recording?.start, arrival < (stopBoundary ?? .infinity) else { return }
             if arrival >= boundary {
                 recording?.observe(event, sequence: sequence, arrival: arrival)
             } else if let start = previous?.start, arrival >= start {

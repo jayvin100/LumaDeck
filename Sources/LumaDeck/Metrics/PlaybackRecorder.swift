@@ -63,6 +63,7 @@ final class PlaybackRecorder {
     private let clock: () -> Double
     private var current: PlaybackTrial?
     private var pending: Pending?
+    private var finalPart: Pending?
     private var nextBoundary = 0.0
 
     init(telemetry: Telemetry, archive: PlaybackArchive = PlaybackArchive(),
@@ -81,7 +82,7 @@ final class PlaybackRecorder {
     }
 
     func start(attempt: Attempt?) {
-        guard !active else { return }
+        guard !active, finalPart == nil else { return }
         let start = telemetry.openSection(clock: clock)
         current = PlaybackTrial(now: start, live: true, first: .init(attempt))
         nextBoundary = start + Telemetry.trialDuration
@@ -101,7 +102,6 @@ final class PlaybackRecorder {
         current = PlaybackTrial(now: edge, live: true, first: counters)
         nextBoundary += Telemetry.trialDuration
         if nextBoundary <= edge { nextBoundary = edge + Telemetry.trialDuration }
-        drain(force: false)
     }
 
     private func drain(force: Bool) {
@@ -121,12 +121,24 @@ final class PlaybackRecorder {
         }
     }
 
-    func stop(attempt: Attempt?) {
+    func freeze(attempt: Attempt?) {
         guard let current else { return }
-        drain(force: true)
-        if let (end, window) = telemetry.closeSection(clock: clock) {
-            save(Pending(trial: current, until: end, counters: .init(attempt)), window: window)
-        }
+        finalPart = Pending(trial: current, until: telemetry.freezeRecording(clock: clock), counters: .init(attempt))
         self.current = nil
+    }
+
+    @discardableResult
+    func finish(force: Bool) -> Bool {
+        guard let finalPart else { return true }
+        guard force || telemetry.recordingSettled else { return false }
+        drain(force: true)
+        if let window = telemetry.closeSection() { save(finalPart, window: window) }
+        self.finalPart = nil
+        return true
+    }
+
+    func stop(attempt: Attempt?) {
+        freeze(attempt: attempt)
+        finish(force: true)
     }
 }

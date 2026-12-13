@@ -47,6 +47,14 @@ The named control renderers compile only in the standalone lab. The app rejects 
 
 Wait for the owner to confirm a free console for each live test. Keep the fallback closed while connected. Never run these checks as part of an automated build. On a fresh Mac use Pair PS5. If the app already offers Connect, use the saved pairing. Resolve any Local Network prompt locally. A command-line launch and a Finder launch may have different access. Always verify the ordinary launch separately.
 
+### Automatic live sessions
+
+Build 9 starts a new section when a normal connection becomes active. There is no countdown over the game. Check **Video** for status. Each file under `~/Library/Application Support/LumaDeck/PlaybackSessions/<launch>/` holds a single live aggregate. Read files in numeric order. Summaries have actual durations. Use sample counts for weighting and avoid averaging percentile values to obtain a combined percentile. The app keeps full launch histories separately from the five manual reports.
+
+Each session pauses during a restricted screen, disconnect or retry. A fresh connection resumes collection. Clean quit waits for queued writes. A crash, forced quit or storage failure can lose unsaved data. Check the menu for write failures and inspect `settled` before interpreting every section. In particular a partial final section can still have outstanding callbacks. Replay and validation never activate automatic logging.
+
+Use `LUMADECK_LONG_RECORDING_TEST=1 swift test -j 4 --filter PlaybackRecorderTests` to simulate six hours at 60 fps, including an independent manual window and a final partial section. It feeds synthetic events to the recorder with a virtual clock and temporary storage. This is a functional check. It does not exercise live media or sustained operating conditions.
+
 ### One-minute check
 
 With video visible on the **Mac**, choose **Video → Measure 60 Seconds of Playback** (⌘B). Look at the bottom center of the Mac window or reopen the Video menu to read progress. Only the owner controls the game. Wait for **Saved**. A restriction or a disconnect cancels the run and preserves the previous file. Confirm freshness before interpreting the local report. The app atomically replaces `~/Library/Application Support/LumaDeck/LastTrial.json` for live play and `LastReplay.json` for a sufficiently long manual replay. Starting in build 7, the app retains up to four older live aggregates in `previousTrials`, newest first, inside the same atomic file. Replays leave them alone. Automated smoke and validation modes cannot start a trial. Do not upload these files.

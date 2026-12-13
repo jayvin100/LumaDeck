@@ -301,7 +301,7 @@ final class Application: NSObject, NSApplicationDelegate {
             case .stop(let id, let rest):
                 let session = attempt
                 controller.stop()
-                finishRecording()
+                recorder.freeze(attempt: attempt)
                 attempt = nil
                 wakeCheck = WakeCheck()
                 authorizedCheckQuit = false
@@ -310,16 +310,9 @@ final class Application: NSObject, NSApplicationDelegate {
                 awaitingLogin = nil
                 shell.dismissLogin()
                 if !terminating { shell.showHome("Closing session…", paired: registration != nil, busy: true) }
-                guard let session else { handle(.stopped(id)); return }
+                guard let session else { stopped(id); return }
                 session.stop(rest: rest) { [weak self] in
-                    DispatchQueue.main.async {
-                        guard let self else { return }
-                        self.handle(.stopped(id))
-                        if !self.machine.isBusy && !self.terminating {
-                            if self.validation { Self.abortRun("Validation stopped without an authorized quit.") }
-                            self.home()
-                        }
-                    }
+                    DispatchQueue.main.async { self?.stopped(id) }
                 }
             case .schedule(let id, let delay):
                 home("Connection unavailable. Retrying in \(Int(delay)) s…")
@@ -331,6 +324,22 @@ final class Application: NSObject, NSApplicationDelegate {
                     DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) }
                 }
             }
+        }
+    }
+
+    private func stopped(_ id: UInt64, remaining: Int = 10) {
+        // Allow up to 250 ms for outstanding presentation callbacks. Never
+        // delay the actual transport stop or the console rest request.
+        guard recorder.finish(force: remaining == 0) else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+                self?.stopped(id, remaining: remaining - 1)
+            }
+            return
+        }
+        handle(.stopped(id))
+        if !machine.isBusy && !terminating {
+            if validation { Self.abortRun("Validation stopped without an authorized quit.") }
+            home()
         }
     }
 
