@@ -12,6 +12,8 @@ struct SessionMachine {
         /// Forward the generation supplied to the corresponding effect.
         case retry(UInt64)
         case connected(UInt64)
+        /// Latest actual presentation at a visible playback tick, nil on interruption.
+        case playback(UInt64, lastPresented: Double?)
         /// Includes start failures. Report even if no worker was created.
         case lost(UInt64, retryable: Bool)
         /// Acknowledge .stop after releasing the attempt and joining its worker.
@@ -36,7 +38,9 @@ struct SessionMachine {
         case idle, starting, connected, retiring(AfterStop), waiting, finished
     }
 
-    // One budget per explicit connect, including brief successful reconnects.
+    // Brief reconnects and repeated failures share one budget. Only a
+    // sustained run of displayed video can restore it without a new connect.
+    private var progress: (start: Double, last: Double)?
     private static let delays: [Double] = [1, 2, 4, 8, 12]
     private var retryCount = 0
     private var phase = Phase.idle
@@ -58,6 +62,25 @@ struct SessionMachine {
         case .connected(let id):
             guard id == generation, phase == .starting else { return [] }
             phase = .connected
+
+        case .playback(let id, let lastPresented):
+            guard id == generation, phase == .connected, retryCount > 0 else { return [] }
+            guard let time = lastPresented, time.isFinite, time > 0 else {
+                progress = nil
+                return []
+            }
+            // Sampled once a second. Do not count a long gap on the main
+            // thread, a stalled display or a timestamp discontinuity as play.
+            guard let prior = progress, time >= prior.last, time - prior.last <= 2 else {
+                progress = (time, time)
+                return []
+            }
+            if time - prior.start >= 600 {
+                retryCount = 0
+                progress = nil
+            } else {
+                progress = (prior.start, time)
+            }
 
         case .lost(let id, let retryable):
             guard id == generation, phase == .starting || phase == .connected else { return [] }
@@ -101,6 +124,7 @@ struct SessionMachine {
 
     private mutating func start(allowWake: Bool) -> [Effect] {
         generation += 1
+        progress = nil
         phase = .starting
         return [.start(generation, allowWake: allowWake)]
     }

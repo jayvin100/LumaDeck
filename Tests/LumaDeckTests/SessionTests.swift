@@ -81,6 +81,46 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(session.accept(.stopped(7)), [.schedule(7, seconds: 1)])
     }
 
+    func testSixIsolatedLossesAfterSustainedPlaybackRetryWithoutWake() {
+        var session = started()
+        for _ in 1...6 {
+            let id = session.generation
+            for second in 0...600 {
+                let time = Double(id) * 1000 + Double(second)
+                XCTAssertEqual(session.accept(.playback(id, lastPresented: time)), [])
+            }
+            XCTAssertEqual(session.accept(.lost(id, retryable: true)), [.stop(id, rest: false)])
+            XCTAssertEqual(session.accept(.stopped(id)), [.schedule(id, seconds: 1)])
+            XCTAssertEqual(session.accept(.retry(id)), [.start(id + 1, allowWake: false)])
+            XCTAssertEqual(session.accept(.connected(id + 1)), [])
+        }
+        XCTAssertEqual(session.accept(.disconnect), [.stop(7, rest: false)])
+        XCTAssertEqual(session.accept(.stopped(7)), [])
+    }
+
+    func testShortInterruptedAndStalePlaybackCannotReplenishRetries() {
+        var session = started()
+        for delay: Double in [1, 2, 4, 8, 12] {
+            let id = session.generation
+            XCTAssertEqual(session.accept(.lost(id, retryable: true)), [.stop(id, rest: false)])
+            XCTAssertEqual(session.accept(.stopped(id)), [.schedule(id, seconds: delay)])
+            XCTAssertEqual(session.accept(.retry(id)), [.start(id + 1, allowWake: false)])
+            XCTAssertEqual(session.accept(.connected(id + 1)), [])
+            let base = Double(id) * 1000
+            for second in 0..<599 {
+                _ = session.accept(.playback(id + 1, lastPresented: base + Double(second)))
+            }
+            _ = session.accept(.playback(id + 1, lastPresented: base + 598))
+            _ = session.accept(.playback(id, lastPresented: base + 600))
+            _ = session.accept(.playback(id + 1, lastPresented: nil))
+            _ = session.accept(.playback(id + 1, lastPresented: base + 600))
+            _ = session.accept(.playback(id + 1, lastPresented: base + 1200))
+        }
+        XCTAssertEqual(session.accept(.lost(6, retryable: true)), [.stop(6, rest: false)])
+        XCTAssertEqual(session.accept(.stopped(6)), [])
+        XCTAssertFalse(session.isBusy)
+    }
+
     func testPermanentStartFailureDoesNotRetry() {
         var session = started(connected: false)
         XCTAssertEqual(session.accept(.lost(1, retryable: false)), [.stop(1, rest: false)])

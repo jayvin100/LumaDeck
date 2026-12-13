@@ -371,7 +371,11 @@ final class Application: NSObject, NSApplicationDelegate {
             }
         case .restricted(let value):
             guard restricted != value else { return }
-            if value { finishRecording(); cancelTrial() }
+            if value {
+                handle(.playback(id, lastPresented: nil))
+                finishRecording()
+                cancelTrial()
+            }
             restricted = value
             decoded = false
             let now = CACurrentMediaTime()
@@ -545,10 +549,13 @@ final class Application: NSObject, NSApplicationDelegate {
             shell.trialBadge(remaining > 0 ? "Measuring · \(remaining) s" : "Finishing…")
         }
         let last = telemetry.lastPresentation(generation: generation, since: delivery.since)
-        if let attempt, machine.isConnected,
-           delivery.starved(now, visible: shell.expectsPresentation && !restricted, last: last) {
-            receive(.lost("Video stopped reaching the display.", retry: true), id: attempt.id)
-            return
+        if let attempt, machine.isConnected {
+            let visible = shell.expectsPresentation && !restricted
+            if delivery.starved(now, visible: visible, last: last) {
+                receive(.lost("Video stopped reaching the display.", retry: true), id: attempt.id)
+                return
+            }
+            handle(.playback(attempt.id, lastPresented: visible ? last : nil))
         }
         if validation, machine.isConnected, !terminating, let attempt {
             checkTicks += 1
