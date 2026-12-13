@@ -17,6 +17,10 @@ struct LDAudio {
     uint64_t lastOverrun;
     bool primed, recovering;
     uint32_t refill;
+    int16_t previous[2];
+    bool playing, clock_valid;
+    double next_sample;
+    _Atomic uint64_t clock_jumps;
     int16_t samples[capacity * 2];
 };
 
@@ -149,17 +153,67 @@ uint64_t ld_audio_dropped(const LDAudio *s)
         + atomic_load_explicit(&s->trimmed, memory_order_relaxed);
 }
 
+// Keep continuous audio bit-for-bit intact. At a discontinuity only, blend
+// from the previous output value over at most 1 ms. A padded tail may
+// contain a short decay, so the output unit must not discard it as silence.
+static void transition(int16_t *out, uint32_t channels, const int16_t *previous, uint32_t length)
+{
+    for (uint32_t i = 0; i < length; ++i) {
+        for (uint32_t c = 0; c < channels; ++c) {
+            int32_t value = out[i * channels + c];
+            int32_t start = previous[c];
+            out[i * channels + c] = (int16_t)(start + (value - start) * (int32_t)(i + 1) / (int32_t)length);
+        }
+    }
+}
+
+bool ld_audio_mix(LDAudio *s, int16_t *output, uint32_t frames)
+{
+    if (!frames) return false;
+    const uint64_t before = ld_audio_trimmed(s);
+    const uint32_t count = ld_audio_pull(s, output, frames);
+    const uint32_t span = s->rate / 1000;
+    const bool was_playing = s->playing;
+    if (count && (!was_playing || ld_audio_trimmed(s) != before))
+        transition(output, s->channels, s->previous, count < span ? count : span);
+    if (count) {
+        for (uint32_t c = 0; c < s->channels; ++c)
+            s->previous[c] = output[(count - 1) * s->channels + c];
+    }
+    s->playing = count == frames;
+    if (!s->playing) {
+        const uint32_t pad = frames - count;
+        if (was_playing || count)
+            transition(output + count * s->channels, s->channels, s->previous, pad < span ? pad : span);
+        s->previous[0] = s->previous[1] = 0;
+    }
+    return count || was_playing;
+}
+
+uint64_t ld_audio_clock_jumps(const LDAudio *s)
+{
+    return atomic_load_explicit(&s->clock_jumps, memory_order_relaxed);
+}
+
 static OSStatus render(void *context, AudioUnitRenderActionFlags *flags,
                        const AudioTimeStamp *when, UInt32 bus, UInt32 frames,
                        AudioBufferList *data)
 {
-    (void)when;
     (void)bus;
     LDAudio *s = context;
     if (!data || data->mNumberBuffers != 1 || !data->mBuffers[0].mData ||
         data->mBuffers[0].mDataByteSize < frames * s->channels * sizeof(int16_t))
         return kAudio_ParamError;
-    if (!ld_audio_pull(s, data->mBuffers[0].mData, frames))
+    // Detect a discontinuity in the output unit's sample timeline even if
+    // the PCM queue never emptied. Store only a count in the trial report.
+    if (when && (when->mFlags & kAudioTimeStampSampleTimeValid)) {
+        const double delta = when->mSampleTime - s->next_sample;
+        if (s->clock_valid && (delta > 0.5 || delta < -0.5))
+            atomic_fetch_add_explicit(&s->clock_jumps, 1, memory_order_relaxed);
+        s->next_sample = when->mSampleTime + frames;
+        s->clock_valid = true;
+    } else s->clock_valid = false;
+    if (!ld_audio_mix(s, data->mBuffers[0].mData, frames))
         *flags |= kAudioUnitRenderAction_OutputIsSilence;
     return noErr;
 }
@@ -212,6 +266,9 @@ void ld_audio_stop(LDAudio *s)
     AudioUnitUninitialize(s->unit);
     AudioComponentInstanceDispose(s->unit);
     s->unit = NULL;
+    s->clock_valid = false;
+    s->playing = false;
+    s->previous[0] = s->previous[1] = 0;
     s->primed = false;
     s->recovering = false;
     s->refill = 0;

@@ -1,7 +1,7 @@
 import Foundation
 
 enum Schedule: String {
-    case arrival, link, target, split, fresh
+    case arrival, link, target, split, fresh, minimum
     case splitTarget = "split-target"
 
     var timed: Bool { self == .target || self == .splitTarget }
@@ -9,9 +9,14 @@ enum Schedule: String {
 }
 
 /// Delay compressed input *before* stamping its host arrival. Remain on
-/// Replay's serial queue while borrowing its bytes. No copied or fake frames.
+/// the lab's serial queue while borrowing its bytes. No copied or fake frames.
 enum Profile: String {
     case steady, jitter, burst, paired
+
+    // Absolute offsets keep a late wake from moving the remaining deadlines.
+    func deadlineNS(at index: Int) -> UInt64 {
+        UInt64(index) * 1_000_000_000 / 60 + UInt64(microseconds(at: index)) * 1000
+    }
 
     func microseconds(at index: Int) -> Int {
         switch self {
@@ -34,6 +39,7 @@ struct Trial {
     let schedule: Schedule
     let profile: Profile
     let targetDelayMS: Double?
+    let minimumMS: Double?
 
     init?(_ args: [String]) {
         guard (5...7).contains(args.count), let schedule = Schedule(rawValue: args[3]),
@@ -43,12 +49,15 @@ struct Trial {
         self.schedule = schedule
         self.profile = profile
         targetDelayMS = schedule.timed ? ms : nil
+        minimumMS = schedule == .minimum ? ms : nil
     }
 
     static func verify() {
         let base = ["present", "verify", "Playback", "arrival", "fixture"]
         let split = ["present", "bench", "Playback", "split-target", "fixture", "jitter", "14"]
-        guard Trial(base)?.profile == .steady, Trial(base)?.targetDelayMS == nil,
+        let minimum = ["present", "bench", "Playback", "minimum", "fixture", "paired", "13.5"]
+        guard Trial(minimum)?.minimumMS == 13.5, Trial(minimum)?.targetDelayMS == nil,
+              Trial(base)?.profile == .steady, Trial(base)?.targetDelayMS == nil,
               let trial = Trial(split), trial.schedule.early, trial.schedule.timed,
               trial.targetDelayMS == 14, Trial(base + ["other"]) == nil,
               Trial(base + ["jitter", "nan"]) == nil, Trial(base + ["burst", "34"]) == nil else {
@@ -56,7 +65,9 @@ struct Trial {
         }
         for profile in [Profile.steady, .jitter, .burst, .paired] {
             let delays = (0..<120).map { profile.microseconds(at: $0) }
-            guard delays[0] == 0, delays.min() == 0,
+            guard profile.deadlineNS(at: 600) == 10_000_000_000,
+                  (1...720).allSatisfy({ profile.deadlineNS(at: $0) > profile.deadlineNS(at: $0 - 1) }),
+                  delays[0] == 0, delays.min() == 0,
                   delays.max() == (profile == .steady ? 0 : profile == .jitter ? 6000 : profile == .paired ? 12000 : 14000),
                   delays == (120..<240).map({ profile.microseconds(at: $0) }) else {
                 stop("Input profile self-test failed")

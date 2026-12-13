@@ -60,6 +60,9 @@ final class Attempt: @unchecked Sendable {
                 owner.sound.push(pcm, frames: frames)
             }
         }
+        cb.audioIssue = { ptr, concealed, missing in
+            Attempt.owner(ptr).health.audioIssue(concealed: concealed, missing: missing)
+        }
         cb.rumble = { ptr, left, right in Attempt.owner(ptr).send(.rumble(left, right)) }
         cb.triggers = { ptr, effects in Attempt.owner(ptr).send(.triggers(TriggerEffects(effects))) }
         return cb

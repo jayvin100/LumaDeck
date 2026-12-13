@@ -48,6 +48,18 @@ if grep -q 'CHECK_STOP(close_takion);' "$file"; then
   sed -i '' 's/CHECK_STOP(close_takion);/CHECK_STOP(err_congestion_control); \/\* LumaDeck 2026-12-13: join before close *\//' "$file"
 fi
 grep -q 'CHECK_STOP(err_congestion_control); .*LumaDeck' "$file"
+# Apply recovery before concealment in the isolated export only. Check
+# both byte digests so an upstream change or partial patch fails closed.
+receiver="$src/lib/src/audioreceiver.c"
+before=2935faab36b090b7d0fa79fc4c431d91ec7fd002775ffa40627c95f21d508f02
+after=06c5e9258591448a4aa9f287f279bb818374ad5cfb2e4b5705a82ec3c662d864
+if [[ "$(shasum -a 256 "$receiver" | cut -d' ' -f1)" = "$before" ]]; then
+  temporary="$(mktemp "$root/audio.XXXXXX")"
+  patch -s -f -o "$temporary" "$receiver" < Scripts/audio-recovery.patch
+  test "$(shasum -a 256 "$temporary" | cut -d' ' -f1)" = "$after"
+  mv "$temporary" "$receiver"
+fi
+test "$(shasum -a 256 "$receiver" | cut -d' ' -f1)" = "$after"
 if [[ ! -x "$root/python/bin/python3" ]]; then python3 -m venv "$root/python"; fi
 py="$root/python/bin/python3"
 if ! "$py" -c 'import google.protobuf; assert google.protobuf.__version__ == "5.29.6"' 2>/dev/null; then

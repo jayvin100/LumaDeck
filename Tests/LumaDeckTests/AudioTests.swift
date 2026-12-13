@@ -106,6 +106,64 @@ final class AudioTests: XCTestCase {
         XCTAssertEqual(ledger.totals.rejected, 0)
     }
 
+    func testLongProducerStallsResumeWithoutAnEndlessTrimLoop() throws {
+        for milliseconds in [30, 60, 100, 250] {
+            for slice in [128, 256, 512] {
+                let ring = try XCTUnwrap(ld_audio_create(48000, 2))
+                defer { ld_audio_destroy(ring) }
+                let packet = [Int16](repeating: 2000, count: 960)
+                var output = [Int16](repeating: 0, count: slice * 2)
+                let resume = 48000 + milliseconds * 48
+                var due = 0
+                for tick in stride(from: 0, to: 3 * 48000, by: slice) {
+                    if tick < 48000 || tick >= resume {
+                        while due <= tick {
+                            _ = ld_audio_push(ring, packet, 480)
+                            due += 480
+                        }
+                    }
+                    let audible = ld_audio_mix(ring, &output, UInt32(slice))
+                    if tick >= resume + 4800 {
+                        XCTAssertTrue(audible)
+                        XCTAssertEqual(output.first, 2000)
+                        XCTAssertEqual(output.last, 2000)
+                    }
+                }
+                XCTAssertGreaterThan(ld_audio_underruns(ring), 0)
+                XCTAssertGreaterThan(ld_audio_padding(ring), 0)
+                XCTAssertLessThanOrEqual(ld_audio_queued(ring), 2880)
+            }
+        }
+    }
+
+    func testMixerRampsOnlyAtStartStopAndTrim() throws {
+        let ring = try XCTUnwrap(ld_audio_create(48000, 2))
+        defer { ld_audio_destroy(ring) }
+        let pcm = Array(repeating: [Int16(24000), Int16(-24000)], count: 960).flatMap { $0 }
+        var out = [Int16](repeating: 10, count: 960)
+        XCTAssertEqual(ld_audio_push(ring, pcm, 960), 960)
+        XCTAssertTrue(ld_audio_mix(ring, &out, 480))
+        XCTAssertEqual(Array(out.prefix(2)), [500, -500])
+        XCTAssertEqual(Array(out[94...95]), [24000, -24000])
+        XCTAssertTrue(ld_audio_mix(ring, &out, 480))
+        XCTAssertEqual(out, Array(pcm.prefix(960)))
+        XCTAssertTrue(ld_audio_mix(ring, &out, 480))
+        XCTAssertEqual(Array(out.prefix(2)), [23500, -23500])
+        XCTAssertTrue(out.dropFirst(94).allSatisfy { $0 == 0 })
+        XCTAssertFalse(ld_audio_mix(ring, &out, 480))
+        XCTAssertTrue(out.allSatisfy { $0 == 0 })
+        XCTAssertEqual(ld_audio_push(ring, pcm, 960), 960)
+        XCTAssertTrue(ld_audio_mix(ring, &out, 480))
+        XCTAssertEqual(Array(out.prefix(2)), [500, -500])
+        let inverted = Array(repeating: [Int16(-24000), Int16(24000)], count: 2880).flatMap { $0 }
+        XCTAssertEqual(ld_audio_push(ring, inverted, 2880), 2880)
+        XCTAssertTrue(ld_audio_mix(ring, &out, 480))
+        XCTAssertGreaterThan(ld_audio_trimmed(ring), 0)
+        XCTAssertEqual(Array(out.prefix(2)), [23000, -23000])
+        XCTAssertEqual(Array(out[94...95]), [-24000, 24000])
+        XCTAssertEqual(ld_audio_rendered(ring), 1920)
+    }
+
     func testPacketArrivalBetweenHardwareSlices() throws {
         let ring = try XCTUnwrap(ld_audio_create(48000, 1))
         defer { ld_audio_destroy(ring) }

@@ -68,6 +68,28 @@ final class PlaybackTrialTests: XCTestCase {
         XCTAssertEqual(health.audioArrivalGaps, 1)
     }
 
+    func testOverlappingTransportPausesArePairedOnceInEitherOrder() {
+        var p = MediaPauses()
+        for (isVideo, time) in [(true, 0.0), (false, 0.01), (true, 0.080), (false, 0.095),
+                                (false, 0.200), (true, 0.212)] {
+            p.observe(video: isVideo, at: time)
+        }
+        XCTAssertEqual(p.paired, 2)
+        // The next long pauses overlap by less than 20 ms.
+        p.observe(video: false, at: 0.23)
+        p.observe(video: false, at: 0.26)
+        p.observe(video: false, at: 0.31)
+        p.observe(video: true, at: 0.27)
+        XCTAssertEqual(p.paired, 2)
+        let health = MediaHealth()
+        health.audioIssue(concealed: true, missing: false)
+        health.audioIssue(concealed: true, missing: true)
+        health.audioIssue(concealed: false, missing: true)
+        XCTAssertEqual(health.audioIssues.concealments, 2)
+        XCTAssertEqual(health.audioIssues.decoderMisses, 2)
+        XCTAssertEqual(health.audioCallbacks, 0)
+    }
+
     func testRateSamplesExcludePartialTicksAndDrain() throws {
         var trial = PlaybackTrial(now: 10, attempt: nil)
         trial.sampleRate(now: 10.1, bytes: 450_000)
@@ -81,6 +103,28 @@ final class PlaybackTrialTests: XCTestCase {
         XCTAssertEqual(report.bitrateSamples, 2)
         XCTAssertEqual(report.minSampleMbps, 4)
         XCTAssertEqual(report.maxSampleMbps, 8)
+    }
+
+    func testFiveNewestLiveMinutesSurviveMultipleSavesAndReplay() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for n in 1...7 {
+            let data = try JSONSerialization.data(withJSONObject: ["live": true, "received": n])
+            try PlaybackTrial.store(data, live: true, in: folder)
+        }
+        try PlaybackTrial.store(Data([42]), live: false, in: folder)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 2)
+        let file = folder.appendingPathComponent("LastTrial.json")
+        let saved = try Data(contentsOf: file)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        XCTAssertEqual(json["received"] as? Int, 7)
+        let older = try XCTUnwrap(json["previousTrials"] as? [[String: Any]])
+        XCTAssertEqual(older.compactMap { $0["received"] as? Int }, [6,5,4,3])
+        XCTAssertTrue(older.allSatisfy { $0["previousTrials"] == nil })
+        XCTAssertThrowsError(try PlaybackTrial.store(Data(), live: true, in: folder))
+        XCTAssertEqual(try Data(contentsOf: file), saved)
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("LastReplay.json")), Data([42]))
     }
 
     func testOfflineReportIsSeparateAndHasNoMediaOrSequenceIdentifiers() throws {

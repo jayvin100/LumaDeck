@@ -26,6 +26,14 @@ final class Replay: @unchecked Sendable {
         units = try data.withUnsafeBytes(Self.index)
     }
 
+    #if LUMADECK_LAB
+    /// The presentation lab drives these immutable units from its own clock.
+    func withUnit(at index: Int, _ consume: (UnsafeRawBufferPointer) -> Bool) -> Bool {
+        let unit = units[index % units.count]
+        return data.withUnsafeBytes { consume(UnsafeRawBufferPointer(rebasing: $0[unit])) }
+    }
+    #endif
+
     /// A rejected picture ends playback. `ended` runs exactly once on the
     /// same queue after the last borrowed buffer is released, even on cancel.
     func play(loop: Bool, submit: @escaping @Sendable (UnsafeRawBufferPointer, Double) -> Bool,

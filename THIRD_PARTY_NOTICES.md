@@ -6,7 +6,7 @@ LumaDeck's original application code is licensed under the **GNU Affero General 
 
 [Chiaki and chiaki-ng](https://github.com/chiaki-ng/chiaki-ng/tree/f30da0aaeb96fc0026cc03683153f682352e7d7c) contributors include Florian Märkl and Street Pea. LumaDeck builds libchiaki from v1.10.1, commit `f30da0aaeb96fc0026cc03683153f682352e7d7c`. Its source headers use `LicenseRef-AGPL-3.0-only-OpenSSL`. [COPYING](COPYING) reproduces the upstream terms verbatim. The bitstream reader also uses Christian König's [AMD header](Licenses/chiaki-vl_rbsp.txt), © 2013 Advanced Micro Devices, Inc., under an MIT-style permission.
 
-On 2026-12-13 LumaDeck changed one cancellation branch in its private build copy of `lib/src/streamconnection.c`. The change in [Scripts/deps.sh](Scripts/deps.sh) routes handshake cancellation through the congestion-control join before Takion teardown. The upstream checkout stays untouched.
+On 2026-12-13 LumaDeck changed one cancellation branch in its private build copy of `lib/src/streamconnection.c`. The change in [Scripts/deps.sh](Scripts/deps.sh) routes handshake cancellation through the congestion-control join before Takion teardown. A second [local change](Scripts/audio-recovery.patch) in `lib/src/audioreceiver.c` offers older redundant audio units to the receiver before newer source units can trigger concealment. Haptics keep their original order. The upstream checkout stays untouched.
 
 The parent commit selects these submodules. Exact Git objects take precedence over release labels.
 

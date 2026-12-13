@@ -21,9 +21,9 @@ These are independent questions. A faster luma kernel does not establish a bette
 
 ## Council implementations
 
-[Three new candidates](Experiments/Challengers/README.md) share the same decoder, compositor and clips. The [synthetic corpus](Experiments/Tutor/README.md) supplies training and held-out teacher examples. The [independent display-resolution reference](Experiments/Reference/README.md) retains high-resolution originals before degradation. The [presentation lab](Experiments/Presentation/README.md) can overlap reconstruction with drawable acquisition or request a fixed target time with steady, jittered and burst arrivals. All these switches are confined to offline binaries.
+[Three new candidates](Experiments/Challengers/README.md) share the same decoder, compositor and clips. The [synthetic corpus](Experiments/Tutor/README.md) supplies training and held-out teacher examples. The [independent display-resolution reference](Experiments/Reference/README.md) retains high-resolution originals before degradation. The [presentation lab](Experiments/Presentation/README.md) can overlap reconstruction with drawable acquisition, request a fixed target time or set a minimum interval between presentations with steady, jittered, burst and paired arrivals. All these switches are confined to offline binaries.
 
-The [offline audio experiment](Tests/LumaDeckTests/AudioTests.swift) simulates ten minutes at nominal clock and ±100 ppm with variable callback sizes and packet timing. Interpolation can compensate slow drift in this model. It cannot replace missing packets, and its audible quality has not been established. The live output does not resample to correct drift.
+The [offline audio experiment](Tests/LumaDeckTests/AudioTests.swift) simulates ten minutes at nominal clock and ±100 ppm with variable callback sizes and packet timing. Interpolation can compensate slow drift in this model. It cannot replace missing packets, and its audible quality has not been established. The live output does not resample to correct drift. A [separate receiver test](Experiments/Audio/receiver.c) checks delivery of redundant encoded units before concealment. Build 7 uses that receiver fix and smooths abrupt transitions at the audio output.
 
 ## Quality protocol
 

@@ -189,6 +189,8 @@ enum Phase { Connecting, AwaitingPIN, Connected, Ended };
 struct LDSession {
     ChiakiSession stream;
     ChiakiOpusDecoder opus;
+    ChiakiAudioSink opus_sink;
+    bool produced_pcm; // only the serialized Opus decoder callbacks
     LDCallbacks cb;
     atomic_int phase;
 };
@@ -276,8 +278,25 @@ static void audio_format(uint32_t channels, uint32_t rate, void *context) {
 
 static void audio_received(int16_t *pcm, size_t frames, void *context) {
     LDSession *s = context;
+    s->produced_pcm = true;
     if (s->cb.audio && atomic_load(&s->phase) != Ended)
         s->cb.audio(s->cb.context, pcm, frames);
+}
+
+// libchiaki's receiver requests Opus packet-loss concealment by passing
+// a zero-length unit. The synchronous decoder may still emit a full PCM
+// block. Ring counters alone cannot distinguish that from received sound.
+static void encoded_header(ChiakiAudioHeader *header, void *context) {
+    LDSession *s = context;
+    s->opus_sink.header_cb(header, s->opus_sink.user);
+}
+
+static void encoded_frame(uint8_t *data, size_t size, void *context) {
+    LDSession *s = context;
+    s->produced_pcm = false;
+    s->opus_sink.frame_cb(data, size, s->opus_sink.user);
+    if ((!size || !s->produced_pcm) && s->cb.audioIssue && atomic_load(&s->phase) != Ended)
+        s->cb.audioIssue(s->cb.context, size == 0, !s->produced_pcm);
 }
 
 static void destroy(LDSession *s) {
@@ -312,10 +331,10 @@ LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16
 
     ChiakiCtrlDisplaySink display = { .user = s, .cantdisplay_cb = display_restriction };
     chiaki_session_ctrl_set_display_sink(&s->stream, &display);
-    ChiakiAudioSink sink = {0};
+    ChiakiAudioSink sink = { .user = s, .header_cb = encoded_header, .frame_cb = encoded_frame };
     chiaki_opus_decoder_init(&s->opus, &silent);
     chiaki_opus_decoder_set_cb(&s->opus, audio_format, audio_received, s);
-    chiaki_opus_decoder_get_sink(&s->opus, &sink);
+    chiaki_opus_decoder_get_sink(&s->opus, &s->opus_sink);
     chiaki_session_set_audio_sink(&s->stream, &sink);
     chiaki_session_set_event_cb(&s->stream, event_received, s);
     chiaki_session_set_video_sample_cb(&s->stream, video_received, s);

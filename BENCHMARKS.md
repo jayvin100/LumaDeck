@@ -254,3 +254,66 @@ Build 6 passed 77 XCTest cases, the virtual audio matrix, native model and small
 [Display checks](Experiments/Presentation/README.md) verified complete callback accounting for playback with young-frame retention on paired bursts, timed submission on jitter, split timed submission on occasional bursts and the packed model with immediate paired input. All used a 3024×1964 drawable. These were untimed checks. None qualifies a frame rate, a scheduling change or a new rendering model.
 
 Three attempts to start the gated five-renderer motion comparison timed out at 120 samples. The Mac never sustained all 30 clean intervals. GPU utilization exceeded 10% repeatedly, and CPU or competing-work checks also failed in some intervals. No timed samples were collected. The gate remains unchanged. Run motion and mixed first, then the wind-farm scene and screen trials on an idle machine. The 2× objective remains open.
+
+## Follow-up · five-renderer motion screen
+
+A subsequent motion preflight passed (CPU idle ≥93%, GPU ≤9%, AC, nominal thermal state, Low Power Mode off). [Challenger protocol](Experiments/Challengers/README.md) on identical scrolling Main10 input, SHA-256 `1195b9859b48af3367b43862c1583e022f881b3776bbdbb861d65c7a4db6c8c8`. Two opposite-order visits per method, 120 warmup and 360 measured frames per visit. Pooled nearest-rank GPU ms for the complete offscreen command, including composition. The final column counts synthetic arrivals whose CPU wait returned after 16.67 ms. The screen, network and game are absent from this trial.
+
+| Method | Mean | p50 | p90 | p95 | p99 | Max | Visit p95s | Wait p95 | Late waits of 720 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| Dense 16 | 9.057 | 9.022 | 9.349 | 9.393 | 9.430 | 9.508 | 9.401 / 9.352 | 14.304 | 7 |
+| Playback | 9.092 | 9.055 | 9.375 | 9.412 | 9.472 | 9.593 | 9.427 / 9.390 | 14.382 | 9 |
+| Directional | 3.480 | 3.330 | 4.509 | 4.685 | 4.845 | 4.923 | 4.698 / 4.653 | 9.010 | 0 |
+| Hybrid | 7.243 | 7.093 | 8.215 | 8.614 | 9.653 | 10.950 | 8.549 / 8.624 | 13.552 | 1 |
+| Packed | 14.927 | 14.886 | 15.249 | 15.424 | 15.579 | 16.638 | 15.002 / 15.488 | 20.116 | 720 |
+
+Directional crossed the 4.75 ms p95 threshold and narrowly halved p95 vs both reference methods. In the separate high-resolution scene its overall RGB RMSE increased by 8.7% and edge RMSE by 8.2% vs playback. Keep it in the lab. The packed implementation missed the budget despite requiring fewer weighted products. Do not infer performance from arithmetic count. These data establish neither a 2× live improvement nor fidelity parity.
+
+The next mixed-content attempt failed the 120-sample idle gate. No mixed timing was collected on that attempt.
+
+## Build 7 · receiver and playback
+
+### Live observations on build 6
+
+The owner heard crackle or brief dropouts on the Mac speakers and saw uneven motion. A first minute showed uneven input and presentation even with complete delivery and no ring underruns. The last available minute had much longer gaps at the compressed input callback, a burst of replacements, audio starvation and discarded PCM. GPU time also spiked in the tail. The intermediate save had already been overwritten. These were separate workloads without a controlled preflight. The callbacks sit downstream of transport processing. They cannot isolate a network, console or client cause. Private measurements stay local.
+
+### Offline reproduction and verification
+
+[Receiver test](Experiments/Audio/receiver.c) through the actual linked library, using one-byte markers in place of encoded sound. The original receiver requested concealment for a missing unit even when its copy arrived in the same packet as the next source. Visiting copies first fixed that case. With a newer packet carrying units 4 and 3 followed by an older one carrying 2 and 1, the initial change could still conceal unit 2 while processing unit 1. The final version emitted 1, 2, 3, 4 in order. It passed 32 missing-unit and redundancy combinations including duplicates and rollover, plus the reordered start and the original haptics order. This verifies delivery into the decoder. Audible quality still requires listening.
+
+Build 7 passed 81 XCTest cases including interrupted audio at several pull sizes, transition ramps and bounded save history. The full offline check passed, including the virtual audio matrix, 34 GPU comparisons, 19 context cases and exact full-size luma checks. The cold packaged replay decoded 120, presented 117, replaced two after drawable waits and skipped one, with no failures or rejects. Four additional 3024×1964 runs verified callback accounting for paired minimum-duration playback, split jitter, split timed bursts and directional split paired input. These are functional checks only.
+
+### Paired arrivals on the built-in display
+
+Compared immediate playback with a 13.5 ms minimum presentation interval in ABBA order. Main10 synthetic reference SHA-256 `02038a5067788ae77e3ffc403468872d3d74c036f97c32961f00a8fbb4a5a061`, [paired profile](Experiments/Presentation/README.md), 120 warmup and 600 measured sources per visit, one idle preflight per block. Reproduce from the repository root after building the lab and generating the reference clip.
+
+```sh
+LUMADECK_BENCHMARK=1 Scripts/idle-gate.swift -- /bin/bash -ec '
+  for mode in arrival minimum minimum arrival; do
+    .build/presentation/present bench Playback "$mode" .build/reference.hevc paired 13.5
+  done'
+```
+
+Discarded the first block. Its two separate waits and replay rephasing yielded 55.69–55.99 input fps. Nominal source lateness accumulated to 716–772 ms. The lab now includes each deliberate delay in one absolute deadline and measures actual arrival against the requested input pattern. The live player does not use this clock.
+
+The first corrected block passed preflight (CPU idle ≥90%, GPU ≤5%, AC, nominal). The input queue used user-initiated QoS and the usual playback process activity. Both methods presented all 1,200 due frames each. Neither presented a frame within 25 ms of compressed arrival. Two visits per method appear in execution order. Latencies in ms use displayed frames. Each visit has 599 display intervals.
+
+| Schedule | Input fps | Worst profile error ms | Display gaps >25 ms | Mean latency | p95 latency | Within 33.33 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 59.900 | 4.677 | 27 | 35.59 | 45.625 | 233 |
+| Minimum | 59.900 | 4.733 | 0 | 42.25 | 50.125 | 111 |
+| Minimum | 59.901 | 4.514 | 0 | 44.48 | 52.375 | 0 |
+| Immediate | 59.903 | 4.178 | 47 | 36.66 | 41.750 | 206 |
+
+Minimum duration held the maximum interval below 16.68 ms in both visits. Mean latency increased by 7.24 ms across visits. Input timing error was large relative to the intended 4.67 ms short spacing. These results describe that imperfect workload only. The first-to-last rate also includes a deliberate 12 ms delay on the last measured input, so the ideal rate for 599 intervals is about 59.93 fps.
+
+The final lab configuration uses a user-interactive input queue and latency-critical process activity. It passed a fresh preflight (CPU idle ≥90%, GPU ≤7%, AC, nominal). The worst error in the paired source pattern stayed below 0.82 ms. Each schedule again presented 1,200 of 1,200. None fell within 25 ms of arrival on this workload.
+
+| Schedule | Input fps | Worst profile error ms | Display gaps >25 ms | Mean latency | p95 latency | Within 33.33 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Immediate | 59.923 | 0.818 | 32 | 33.86 | 42.375 | 292 |
+| Minimum | 59.924 | 0.759 | 0 | 42.36 | 48.750 | 0 |
+| Minimum | 59.924 | 0.722 | 0 | 43.49 | 50.000 | 0 |
+| Immediate | 59.924 | 0.747 | 12 | 33.81 | 36.125 | 300 |
+
+Minimum duration reduced intervals over 25 ms from 44 to zero but increased mean compressed-arrival-to-display time by 9.09 ms. The longest interval with minimum duration was 16.668 ms or less. The second immediate run peaked only slightly above 25 ms, so a strict count alone can exaggerate differences near the boundary. Refresh behavior was not independently locked. Keep minimum duration in the lab. Next compare earlier work submission and limited drawable depth at matched input timing. This short workload establishes neither controller latency nor a live improvement.

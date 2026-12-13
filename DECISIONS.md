@@ -8,7 +8,7 @@ Two independent architecture assessments favored this design. No Rust compiler w
 
 ## 2. Separate identity and minimal upstream footprint
 
-Use the standalone LumaDeck repository, `app.lumadeck.local`, the user Applications directory and a new Keychain item. Link Device pairing is available. A later owner-authorized live test added an explicit compatibility path for an existing local registration. Normal launch uses only LumaDeck's Keychain item. Local Git archive export plus an isolated CMake tree preserves the original checkout and avoids its generated package data. Source pins, license texts and the one cancellation change in the build copy are recorded in [the notices](THIRD_PARTY_NOTICES.md). Qt, FFmpeg decoding, libplacebo, Vulkan and MoltenVK are absent from this application. FFmpeg remains an offline fixture tool.
+Use the standalone LumaDeck repository, `app.lumadeck.local`, the user Applications directory and a new Keychain item. Link Device pairing is available. A later owner-authorized live test added an explicit compatibility path for an existing local registration. Normal launch uses only LumaDeck's Keychain item. Local Git archive export plus an isolated CMake tree preserves the original checkout and avoids its generated package data. Source pins, license texts and the cancellation and audio recovery changes in the build copy are recorded in [the notices](THIRD_PARTY_NOTICES.md). Qt, FFmpeg decoding, libplacebo, Vulkan and MoltenVK are absent from this application. FFmpeg remains an offline fixture tool.
 
 ## 3. Control-plane correctness before optimization
 
@@ -29,3 +29,11 @@ Whole-frame comparisons, Core ML inference, Winograd convolutions and MetalFX ha
 Build 5 could trim a newly arrived batch immediately before an output pull, then starve on the next producer gap. [Offline tests](BENCHMARKS.md#build-6--audio-recovery-and-presentation-checks) reproduced this cycle. Build 6 judges excess backlog after accounting for the current pull. A short pull begins a bounded refill interval, and subsequent bursts have one packet of extra headroom. The nominal start threshold is unchanged. Queue peaks and silence during initial recovery can increase. Listen for this trade-off during the next live test. Keep the slow clock correction experiment isolated.
 
 The owner also saw uneven video. Separate compressed arrival, decoded callback, wait-related replacement and drawable timing before changing presentation policy. The renderer still uses the same network and immediate submission. The three cheaper reconstructions had higher overall error against the independent synthetic original.
+
+## 7. Recover sound within the current packet and measure remaining gaps
+
+Build 6 could hand Opus an empty unit while the same packet contained a usable copy. [The pinned receiver change](Scripts/audio-recovery.patch) visits earlier copies in sequence and defers concealment when the missing unit could still be ahead in that packet. It adds no wait for a later packet. Keep haptics in their original order. The output callback smooths interruptions in place without increasing prefill. Count concealment, absent decoder output and output clock jumps separately. Check for overlapping video and audio gaps before attributing a problem to one stage.
+
+The owner ran several consecutive trials. Keep the latest five live reports together under one atomic replacement, with a separate file for replays. Preserve existing top-level fields for the newest result. The test report retains aggregate counts only.
+
+In immediate playback, defer neural encoding until the renderer has accepted a drawable. Encoding a superseded frame could invalidate a good reference and cost a full redraw. Keep split submission and minimum-duration presentation in the lab until both latency and delivery qualify.

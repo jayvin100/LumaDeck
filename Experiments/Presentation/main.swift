@@ -10,28 +10,38 @@ func stop(_ message: String) -> Never {
     exit(1)
 }
 
-// Only the serial replay queue calls submit and finish.
+// This queue exclusively owns decoder input and finish. Sleep once per
+// source, incorporating the artificial delay into the original deadline.
 final class DecoderInput: @unchecked Sendable {
     private let decoder: VideoDecoder
     private let count: Int
     private let profile: Profile
-    private let timer = DispatchSemaphore(value: 0)
-    private var index = 0
+    private let queue = DispatchQueue(label: "LumaDeck.Presentation.Input", qos: .userInteractive)
+
     init(_ decoder: VideoDecoder, count: Int, profile: Profile) {
         self.decoder = decoder
         self.count = count
         self.profile = profile
     }
-    func finish() { decoder.finish() }
-    func submit(_ bytes: UnsafeRawBufferPointer, at time: Double) -> Bool {
-        guard index < count else { return false }
-        let delay = profile.microseconds(at: index)
-        index += 1
-        if delay > 0 {
-            _ = timer.wait(timeout: .now() + .microseconds(delay))
-            return decoder.push(bytes, arrival: CACurrentMediaTime())
+
+    func start(_ player: Replay, ended: @escaping @Sendable () -> Void) {
+        queue.async { [self] in
+            var scale = mach_timebase_info_data_t()
+            guard mach_timebase_info(&scale) == KERN_SUCCESS, scale.numer > 0, scale.denom > 0
+            else { stop("Mach timebase unavailable") }
+            let origin = mach_absolute_time()
+            for index in 0..<count {
+                let deadline = origin + profile.deadlineNS(at: index) * UInt64(scale.denom) / UInt64(scale.numer)
+                while mach_absolute_time() < deadline {
+                    let result = mach_wait_until(deadline)
+                    if result != KERN_SUCCESS && result != KERN_ABORTED { stop("Source clock failed") }
+                }
+                guard player.withUnit(at: index, { decoder.push($0, arrival: CACurrentMediaTime()) })
+                else { stop("Decoder stopped during replay") }
+            }
+            decoder.finish()
+            ended()
         }
-        return decoder.push(bytes, arrival: time)
     }
 }
 
@@ -95,7 +105,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             stop("Expected the built-in 3024×1964 backing extent")
         }
         let n = bench ? count : 120
-        let delivery = Delivery(warmup: warmup, count: n)
+        let delivery = Delivery(warmup: warmup, count: n, profile: trial.profile)
         let measure: Measure = { event, sequence, arrival, _ in delivery.record(event, sequence, arrival) }
         do {
             player = try Replay(url: URL(fileURLWithPath: args[4]))
@@ -107,6 +117,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             }
             renderer.labSplit = trial.schedule.early
             renderer.labKeepFresh = trial.schedule == .fresh
+            renderer.labMinimumDuration = trial.minimumMS.map { $0 / 1000 }
             renderer.labDiscardedGPU = { delivery.discard($0, $1) }
             if let delay = trial.targetDelayMS {
                 renderer.labPresentationTime = { delivery.target($0, delayMS: delay, now: CACurrentMediaTime()) }
@@ -123,7 +134,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
                                        failure: { stop($0) })
             let input = DecoderInput(decoder, count: warmup + n, profile: trial.profile)
             window.orderFrontRegardless()
-            activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled],
+            activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled, .latencyCritical],
                                                             reason: "Offline presentation experiment")
             DispatchQueue.main.asyncAfter(deadline: .now() + 25) { stop("Presentation timeout") }
             renderer.prepare(mode) { [self] in
@@ -132,12 +143,9 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
                     NotificationCenter.default.addObserver(self, selector: #selector(self.checkWindow),
                         name: NSWindow.didChangeOcclusionStateNotification, object: self.window)
                     self.sample()
-                    self.player.play(loop: true, submit: { bytes, time in
-                        input.submit(bytes, at: time)
-                    }, ended: {
-                        input.finish()
+                    input.start(self.player) {
                         DispatchQueue.main.async { self.finish() }
-                    })
+                    }
                 }
             }
         } catch { stop("Display setup failed \(error)") }
@@ -159,7 +167,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
 
     struct Result: Encodable {
         let mode, schedule, profile: String
-        let targetDelayMS: Double?
+        let targetDelayMS, minimumMS: Double?
         let counts: Delivery.Report
         let callbacks: Int
         let samples: [Load]
@@ -178,7 +186,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         if bench {
             let span = report.firstArrival...report.lastArrival
             let result = Result(mode: args[2], schedule: args[3], profile: trial.profile.rawValue,
-                                targetDelayMS: trial.targetDelayMS, counts: report,
+                                targetDelayMS: trial.targetDelayMS, minimumMS: trial.minimumMS, counts: report,
                                 callbacks: ticks.filter { span.contains($0) }.count,
                                 samples: samples.filter { span.contains($0.seconds) })
             let encoder = JSONEncoder()

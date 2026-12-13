@@ -2,6 +2,7 @@
 #define LUMADECK_AUDIO_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 typedef struct LDAudio LDAudio;
 
@@ -15,6 +16,8 @@ uint32_t ld_audio_push(LDAudio *stream, const int16_t *pcm, uint32_t frames);
 // One consumer. Direct calls are for offline tests with no running output unit.
 // Always writes the requested number of frames. Returns non-padding frames.
 uint32_t ld_audio_pull(LDAudio *stream, int16_t *output, uint32_t frames);
+// Consumer with discontinuity ramps. False means the entire output is silent.
+bool ld_audio_mix(LDAudio *stream, int16_t *output, uint32_t frames);
 // Approximate queue depth, including prefill. For diagnostics only.
 uint32_t ld_audio_queued(const LDAudio *stream);
 uint64_t ld_audio_underruns(const LDAudio *stream);
@@ -24,6 +27,7 @@ uint64_t ld_audio_rejected(const LDAudio *stream);
 uint64_t ld_audio_trimmed(const LDAudio *stream);
 // Frames of silence inserted for startup, starvation or recovery.
 uint64_t ld_audio_padding(const LDAudio *stream);
+uint64_t ld_audio_clock_jumps(const LDAudio *stream);
 // Non-padding PCM frames pulled by the output consumer. Excludes discarded backlog.
 uint64_t ld_audio_rendered(const LDAudio *stream);
 

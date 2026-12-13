@@ -7,6 +7,39 @@ final class PairCancellation: @unchecked Sendable {
     var cancelled: Bool { lock.withLock { stopped } }
 }
 
+/// Count overlapping producer pauses without retaining event traces. Video
+/// includes transport headers. Audio is the synchronous Opus PCM callback.
+/// A paired gap by itself cannot identify the network or any other cause.
+struct MediaPauses {
+    struct Side {
+        var last: Double?
+        var gap: ClosedRange<Double>?
+
+        mutating func observe(_ now: Double) -> Bool {
+            let prior = last
+            guard let prior else { last = now; return false }
+            guard now >= prior else { return false }
+            last = now
+            let delta = now - prior
+            guard delta > 0.040 else { return false }
+            gap = prior...now
+            return true
+        }
+    }
+
+    private var video = Side(), audio = Side()
+    private(set) var paired = 0
+
+    mutating func observe(video isVideo: Bool, at now: Double) {
+        let ended = isVideo ? video.observe(now) : audio.observe(now)
+        guard ended, let a = audio.gap, let v = video.gap,
+              min(a.upperBound, v.upperBound) - max(a.lowerBound, v.lowerBound) >= 0.020 else { return }
+        paired += 1
+        audio.gap = nil
+        video.gap = nil
+    }
+}
+
 /// One instance per attempt so callbacks from old decoders cannot extend life.
 final class MediaHealth: @unchecked Sendable {
     private let lock = NSLock()
@@ -15,6 +48,9 @@ final class MediaHealth: @unchecked Sendable {
     private var packets = 0
     private var lastAudio: Double?
     private var audioGapsOver25ms = 0
+    private var concealments = 0, decoderMisses = 0
+    private var pauses = MediaPauses()
+    var overlappingPauses: Int { lock.withLock { pauses.paired } }
     private var totalVideoBytes = 0
     private var bytes = 0
     private var intervalStart: Double?
@@ -25,6 +61,7 @@ final class MediaHealth: @unchecked Sendable {
     func video(_ now: Double, bytes count: Int, lost: Int32, recovered: Bool) {
         lock.withLock {
             lastPacket = now
+            pauses.observe(video: true, at: now)
             if intervalStart == nil { intervalStart = now }
             totalVideoBytes += count
             bytes += count
@@ -48,9 +85,21 @@ final class MediaHealth: @unchecked Sendable {
     var audioCallbacks: Int { lock.withLock { packets } }
     var audioArrivalGaps: Int { lock.withLock { audioGapsOver25ms } }
 
+    func audioIssue(concealed: Bool, missing: Bool) {
+        lock.withLock {
+            if concealed { concealments += 1 }
+            if missing { decoderMisses += 1 }
+        }
+    }
+
+    var audioIssues: (concealments: Int, decoderMisses: Int) {
+        lock.withLock { (concealments, decoderMisses) }
+    }
+
     func audio(_ now: Double) {
         lock.withLock {
             if let prior = lastAudio, now - prior > 0.025 { audioGapsOver25ms += 1 }
+            pauses.observe(video: false, at: now)
             lastAudio = now
             lastPacket = now
             packets += 1

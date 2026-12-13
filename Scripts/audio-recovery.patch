@@ -1,0 +1,15 @@
+--- a/lib/src/audioreceiver.c
++++ b/lib/src/audioreceiver.c
+@@ -121 +121,3 @@
+-	for(size_t i = 0; i < source_units_count + fec_units_count; i++)
++	// LumaDeck 2026-12-13: offer earlier audio copies before a newer source
++	// can trigger concealment. Haptics retain the original source-first order.
++	for(size_t n = 0; n < source_units_count + fec_units_count; n++)
+@@ -122,0 +125,2 @@
++		size_t i = packet->is_haptics ? n :
++			(n < fec_units_count ? source_units_count + n : n - fec_units_count);
+@@ -218 +222,3 @@
+-			else if(audio_receiver->jitter_buffer_count > 0)
++			// Do not conceal a later unit of the packet still being admitted.
++			else if(audio_receiver->jitter_buffer_count > 0 &&
++				chiaki_seq_num_16_gt(frame_index, audio_receiver->next_frame_index))

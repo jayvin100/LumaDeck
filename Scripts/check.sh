@@ -5,6 +5,7 @@ Scripts/deps.sh
 Scripts/neural.sh
 swift test -j 4
 Experiments/Audio/check.sh
+Experiments/Audio/receiver.sh
 Scripts/neural.sh verify
 Experiments/Reuse/run.sh
 Experiments/Apple/run.sh verify

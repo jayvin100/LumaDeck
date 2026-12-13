@@ -8,7 +8,7 @@ import Foundation
 final class AudioAccounting: @unchecked Sendable {
     struct Totals {
         var gaps: UInt64 = 0, dropped: UInt64 = 0, rendered: UInt64 = 0
-        var rejected: UInt64 = 0, padding: UInt64 = 0
+        var rejected: UInt64 = 0, padding: UInt64 = 0, clockJumps: UInt64 = 0
 
         mutating func add(_ ring: OpaquePointer) {
             gaps += ld_audio_underruns(ring)
@@ -17,6 +17,7 @@ final class AudioAccounting: @unchecked Sendable {
             rejected += lost
             dropped += lost + ld_audio_trimmed(ring)
             padding += ld_audio_padding(ring)
+            clockJumps += ld_audio_clock_jumps(ring)
         }
     }
 
@@ -118,6 +119,7 @@ final class SoundOutput: @unchecked Sendable {
         )
         private var listener: AudioObjectPropertyListenerBlock?
         private var closed = false
+        private var startGeneration: UInt64 = 0
         private let state = NSLock()
         private var phase = "starting"
         var status: String {
@@ -146,6 +148,8 @@ final class SoundOutput: @unchecked Sendable {
 
         private func start(attempt: Int = 0) {
             guard !closed else { return }
+            if attempt == 0 { startGeneration &+= 1 }
+            let generation = startGeneration
             let status = ld_audio_start(ring)
             state.withLock {
                 phase = status == noErr ? "running" : (attempt < 3 ? "retrying" : "unavailable")
@@ -156,7 +160,8 @@ final class SoundOutput: @unchecked Sendable {
                 return
             }
             queue.asyncAfter(deadline: .now() + .milliseconds(200 << attempt)) { [weak self] in
-                self?.start(attempt: attempt + 1)
+                guard let self, self.startGeneration == generation else { return }
+                self.start(attempt: attempt + 1)
             }
         }
 

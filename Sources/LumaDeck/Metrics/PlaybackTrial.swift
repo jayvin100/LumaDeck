@@ -1,12 +1,12 @@
 import Foundation
 
-/// Only an explicit menu action starts collection. The single local report
-/// contains aggregate delivery and hardware counters, never media or inputs.
+/// Only an explicit menu action starts collection. The local reports
+/// contain aggregate delivery and hardware counters, never media or inputs.
 struct PlaybackTrial {
     struct Counters {
         let bytes, lost, recovered: Int
         let audio: AudioAccounting.Totals
-        let audioArrivalGaps: Int
+        let audioArrivalGaps, concealments, decoderMisses, overlappingPauses: Int
         let queued: UInt32
         let cpu: Double?
         let peakResidentBytes: Int64?
@@ -17,7 +17,11 @@ struct PlaybackTrial {
             lost = video?.lost ?? 0
             recovered = video?.recovered ?? 0
             audio = attempt?.sound.totals ?? .init()
+            overlappingPauses = attempt?.health.overlappingPauses ?? 0
             audioArrivalGaps = attempt?.health.audioArrivalGaps ?? 0
+            let issues = attempt?.health.audioIssues
+            concealments = issues?.concealments ?? 0
+            decoderMisses = issues?.decoderMisses ?? 0
             queued = attempt?.sound.queuedFrames ?? 0
             var usage = rusage()
             if getrusage(RUSAGE_SELF, &usage) == 0 {
@@ -40,8 +44,8 @@ struct PlaybackTrial {
         let bitrateSamples: Int
         let lost, recovered: Int
         let audioGaps, audioDrops, renderedAudioFrames: UInt64
-        let audioRejectedFrames, audioPaddingFrames: UInt64
-        let audioArrivalGapsOver25ms: Int
+        let audioRejectedFrames, audioPaddingFrames, audioClockJumps: UInt64
+        let audioArrivalGapsOver25ms, opusConcealments, opusDecoderMisses, overlappingAVPauses: Int
         let minQueueFrames, maxQueueFrames: UInt32
         let cpuCores: Double?
         let processPeakBytes: Int64?
@@ -51,9 +55,34 @@ struct PlaybackTrial {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
-            let name = live ? "LastTrial.json" : "LastReplay.json"
-            try encoder.encode(self).write(to: directory.appendingPathComponent(name), options: .atomic)
+            try PlaybackTrial.store(encoder.encode(self), live: live, in: directory)
         }
+    }
+
+    // One atomic replacement covers the current minute and its four
+    // predecessors. Never nest histories or mix in offline replays.
+    static func store(_ data: Data, live: Bool, in directory: URL) throws {
+        let latest = directory.appendingPathComponent(live ? "LastTrial.json" : "LastReplay.json")
+        guard live, FileManager.default.fileExists(atPath: latest.path) else {
+            try data.write(to: latest, options: .atomic)
+            return
+        }
+        let properties = try latest.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard properties.isRegularFile == true, properties.isSymbolicLink != true,
+              let size = properties.fileSize, size < 256 * 1024 else { throw CocoaError(.fileReadCorruptFile) }
+        typealias Object = [String: Any]
+        let old = try Data(contentsOf: latest)
+        guard var current = try JSONSerialization.jsonObject(with: data) as? Object,
+              var prior = try JSONSerialization.jsonObject(with: old) as? Object,
+              current["live"] as? Bool == true, prior["live"] as? Bool == true else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let history = prior.removeValue(forKey: "previousTrials") as? [Object] ?? []
+        current["previousTrials"] = [prior] + history.filter {
+            $0["live"] as? Bool == true && $0["previousTrials"] == nil
+        }.prefix(3)
+        let bytes = try JSONSerialization.data(withJSONObject: current, options: [.sortedKeys, .prettyPrinted])
+        try bytes.write(to: latest, options: .atomic)
     }
 
     let start: Double
@@ -109,7 +138,11 @@ struct PlaybackTrial {
                       lost: end.lost - first.lost, recovered: end.recovered - first.recovered,
                       audioGaps: delta(\.gaps), audioDrops: delta(\.dropped), renderedAudioFrames: delta(\.rendered),
                       audioRejectedFrames: delta(\.rejected), audioPaddingFrames: delta(\.padding),
+                      audioClockJumps: delta(\.clockJumps),
                       audioArrivalGapsOver25ms: end.audioArrivalGaps - first.audioArrivalGaps,
+                      opusConcealments: end.concealments - first.concealments,
+                      opusDecoderMisses: end.decoderMisses - first.decoderMisses,
+                      overlappingAVPauses: end.overlappingPauses - first.overlappingPauses,
                       minQueueFrames: low, maxQueueFrames: high, cpuCores: cores,
                       processPeakBytes: end.peakResidentBytes, maxThermalState: thermal, hiddenTicks: hidden)
     }

@@ -19,6 +19,7 @@ typedef struct {
     bool (*video)(void *, const uint8_t *, size_t, int32_t lost, bool recovered);
     void (*audioFormat)(void *, uint32_t rate, uint32_t channels);
     void (*audio)(void *, const int16_t *, size_t frames);
+    void (*audioIssue)(void *, bool concealmentRequested, bool decoderProducedNoPCM);
     void (*rumble)(void *, uint8_t left, uint8_t right);
     void (*triggers)(void *, LDTriggerEffects effects);
 } LDCallbacks;

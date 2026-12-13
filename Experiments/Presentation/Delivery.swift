@@ -13,7 +13,10 @@ final class Delivery: @unchecked Sendable {
     private var slots: [Source]
     private let warmup: Int
 
-    init(warmup: Int, count: Int) {
+    private let profile: Profile
+
+    init(warmup: Int, count: Int, profile: Profile = .steady) {
+        self.profile = profile
         self.warmup = warmup
         slots = Array(repeating: Source(), count: count + warmup)
     }
@@ -64,7 +67,7 @@ final class Delivery: @unchecked Sendable {
     struct Report: Encodable {
         let due, presented, replaced, skipped, withinOnePeriod, within25ms, withinTwoPeriods, gapsOver25ms: Int
         let rejected, targeted, lateTargets, scheduledOnePeriod, scheduled25ms, scheduledTwoPeriods: Int
-        let inputFPS, firstArrival, lastArrival, maxSourceLatenessMS: Double
+        let inputFPS, firstArrival, lastArrival, maxSourceLatenessMS, maxProfileErrorMS: Double
         let gpuMS, discardedGPUMS, latencyMS, intervalMS, inputIntervalMS: Timing.Summary
     }
 
@@ -93,7 +96,7 @@ final class Delivery: @unchecked Sendable {
               s.discardedGPUMS.mean == 4.5, s.scheduled25ms == 1, s.within25ms == 2,
               s.skipped == 1, s.replaced == 1, s.withinOnePeriod == 2, s.withinTwoPeriods == 2,
               s.scheduledOnePeriod == 1, s.scheduledTwoPeriods == 1, s.gapsOver25ms == 1,
-              abs(s.maxSourceLatenessMS - 30) < 0.001 else { stop("Frame accounting self-test failed") }
+              abs(s.maxSourceLatenessMS - 30) < 0.001, abs(s.maxProfileErrorMS - 30) < 0.001 else { stop("Frame accounting self-test failed") }
     }
 
     func report() -> Report? {
@@ -113,10 +116,12 @@ final class Delivery: @unchecked Sendable {
             var previous = 0.0, fast = 0, middle = 0, two = 0, gaps = 0
             let start = frames.first!.arrival
             var scheduledFast = 0, scheduledMiddle = 0, scheduledTwo = 0, lateness = 0.0
-            var lastInput = start
+            var lastInput = start, profileError = 0.0
             for (offset, f) in frames.enumerated() {
-                // Keep a fixed 60 Hz clock even if the replay is late and rephases.
+                // Compare both nominal 60 Hz and the deliberately delayed profile.
                 let nominal = start + Double(offset) / 60
+                let requested = profile.deadlineNS(at: warmup + offset) - profile.deadlineNS(at: warmup)
+                profileError = max(profileError, abs(f.arrival - start - Double(requested) / 1e9))
                 lateness = max(lateness, f.arrival - nominal)
                 if offset > 0 {
                     guard f.arrival > lastInput else { stop("Nonmonotonic input") }
@@ -150,6 +155,7 @@ final class Delivery: @unchecked Sendable {
                           scheduled25ms: scheduledMiddle, scheduledTwoPeriods: scheduledTwo,
                           inputFPS: Double(frames.count - 1) / (frames.last!.arrival - start),
                           firstArrival: start, lastArrival: frames.last!.arrival, maxSourceLatenessMS: 1000 * lateness,
+                          maxProfileErrorMS: 1000 * profileError,
                           gpuMS: gpu.summary, discardedGPUMS: discarded.summary, latencyMS: latency.summary,
                           intervalMS: intervals.summary, inputIntervalMS: inputIntervals.summary)
         }

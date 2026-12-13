@@ -8,9 +8,9 @@ profile="${4:-steady}"
 delay="${5:-12}"
 test "$#" -le 5
 case "$quality" in Direct|Spatial|Advanced|Playback|Packed|Directional|Hybrid) ;; *) exit 2;; esac
-case "$schedule" in arrival|link|target|split|split-target|fresh) ;; *) exit 2;; esac
+case "$schedule" in arrival|link|target|split|split-target|fresh|minimum) ;; *) exit 2;; esac
 case "$profile" in steady|jitter|burst|paired) ;; *) exit 2;; esac
-case "$delay" in [1-9]|[12][0-9]|3[0-3]) ;; *) exit 2;; esac
+case "$delay" in [1-9]|[12][0-9]|3[0-3]|13.5) ;; *) exit 2;; esac
 case "$mode" in
   verify|build|test) ;;
   bench|compare) test "${LUMADECK_BENCHMARK:-}" = 1 ;;

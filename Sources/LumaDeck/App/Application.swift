@@ -502,8 +502,10 @@ final class Application: NSObject, NSApplicationDelegate {
             return
         }
         if let start = trial?.start {
-            if let attempt { trial?.sampleRate(now: now, bytes: attempt.health.videoTotals().bytes) }
-            trial?.sample(queued: attempt?.sound.queuedFrames ?? 0, visible: shell.expectsPresentation)
+            if now < start + Telemetry.trialDuration {
+                if let attempt { trial?.sampleRate(now: now, bytes: attempt.health.videoTotals().bytes) }
+                trial?.sample(queued: attempt?.sound.queuedFrames ?? 0, visible: shell.expectsPresentation)
+            }
             let remaining = Int(ceil(Telemetry.trialDuration - (now - start)))
             shell.trialBadge(remaining > 0 ? "Measuring · \(remaining) s" : "Finishing…")
         }
