@@ -96,6 +96,15 @@ uint32_t ld_audio_pull(LDAudio *s, int16_t *output, uint32_t frames)
     return count;
 }
 
+uint32_t ld_audio_queued(const LDAudio *s)
+{
+    // Reading the consumer first pairs with its publication of consumed
+    // samples. If both ends advance between loads, cap the stale estimate.
+    const uint64_t r = atomic_load_explicit(&s->read, memory_order_acquire);
+    const uint64_t w = atomic_load_explicit(&s->written, memory_order_acquire);
+    return w - r < capacity ? (uint32_t)(w - r) : capacity;
+}
+
 uint64_t ld_audio_rendered(const LDAudio *s)
 {
     return atomic_load_explicit(&s->rendered, memory_order_relaxed);

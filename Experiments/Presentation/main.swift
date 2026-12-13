@@ -13,15 +13,24 @@ func stop(_ message: String) -> Never {
 // Only the serial replay queue calls submit and finish.
 final class DecoderInput: @unchecked Sendable {
     private let decoder: VideoDecoder
-    private var left: Int
-    init(_ decoder: VideoDecoder, count: Int) {
+    private let count: Int
+    private let profile: Profile
+    private let timer = DispatchSemaphore(value: 0)
+    private var index = 0
+    init(_ decoder: VideoDecoder, count: Int, profile: Profile) {
         self.decoder = decoder
-        left = count
+        self.count = count
+        self.profile = profile
     }
     func finish() { decoder.finish() }
     func submit(_ bytes: UnsafeRawBufferPointer, at time: Double) -> Bool {
-        guard left > 0 else { return false }
-        left -= 1
+        guard index < count else { return false }
+        let delay = profile.microseconds(at: index)
+        index += 1
+        if delay > 0 {
+            _ = timer.wait(timeout: .now() + .microseconds(delay))
+            return decoder.push(bytes, arrival: CACurrentMediaTime())
+        }
         return decoder.push(bytes, arrival: time)
     }
 }
@@ -61,14 +70,16 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
     var ticks: [Double] = []
     var observedWindow = false
     var player: Replay!
+    var trial: Trial!
     let args = CommandLine.arguments
     let warmup = 120, count = 600
     var bench: Bool { args[1] == "bench" }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard args.count == 5, args[1] == "verify" || (bench && ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1"),
-              let mode = Quality(rawValue: args[2]),
-              ["arrival", "link"].contains(args[3]) else { stop("Use run.sh with a supported mode") }
+        guard let trial = Trial(args), args[1] == "verify" || (bench && ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1"),
+              let mode = Quality(rawValue: Challenger(rawValue: args[2]) == nil ? args[2] : "Direct") else { stop("Use run.sh with a supported mode") }
+        self.trial = trial
+        Trial.verify()
         Delivery.verifyAccounting()
         guard let screen = NSScreen.main else { stop("Display unavailable") }
         window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -91,9 +102,17 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             guard player.count == 120 else { stop("Expected the generated fixture") }
             let renderer = try Renderer(layer: layer, measure: measure, failure: { _, message in stop(message) })
             renderer.reset(generation: 1)
-            let source = Feed(renderer, delivery, onTick: args[3] == "link")
+            if let candidate = Challenger(rawValue: args[2]), let device = layer.device {
+                renderer.labUpscale = try candidate.make(device)
+            }
+            renderer.labSplit = trial.schedule.early
+            renderer.labDiscardedGPU = { delivery.discard($0, $1) }
+            if let delay = trial.targetDelayMS {
+                renderer.labPresentationTime = { delivery.target($0, delayMS: delay, now: CACurrentMediaTime()) }
+            }
+            let source = Feed(renderer, delivery, onTick: trial.schedule == .link)
             feed = source
-            if args[3] == "link" {
+            if trial.schedule == .link {
                 let display = view.displayLink(target: self, selector: #selector(onDisplay(_:)))
                 display.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
                 display.add(to: .main, forMode: .common)
@@ -101,7 +120,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             }
             let decoder = VideoDecoder(generation: 1, measure: measure, output: { source.offer($0) },
                                        failure: { stop($0) })
-            let input = DecoderInput(decoder, count: warmup + n)
+            let input = DecoderInput(decoder, count: warmup + n, profile: trial.profile)
             window.orderFrontRegardless()
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled],
                                                             reason: "Offline presentation experiment")
@@ -138,7 +157,8 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
     }
 
     struct Result: Encodable {
-        let mode, schedule: String
+        let mode, schedule, profile: String
+        let targetDelayMS: Double?
         let counts: Delivery.Report
         let callbacks: Int
         let samples: [Load]
@@ -150,11 +170,14 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             return
         }
         link?.invalidate()
+        guard report.targeted == (trial.schedule.timed ? report.presented + report.skipped : 0)
+        else { stop("Target accounting mismatch") }
         guard layer.drawableSize == CGSize(width: 3024, height: 1964),
               window.occlusionState.contains(.visible) else { stop("Window hidden or resized") }
         if bench {
             let span = report.firstArrival...report.lastArrival
-            let result = Result(mode: args[2], schedule: args[3], counts: report,
+            let result = Result(mode: args[2], schedule: args[3], profile: trial.profile.rawValue,
+                                targetDelayMS: trial.targetDelayMS, counts: report,
                                 callbacks: ticks.filter { span.contains($0) }.count,
                                 samples: samples.filter { span.contains($0.seconds) })
             let encoder = JSONEncoder()
@@ -162,11 +185,18 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             guard let data = try? encoder.encode(result) else { stop("Encoding failed") }
             print(String(decoding: data, as: UTF8.self))
         } else {
-            print("Verified \(args[2]) \(args[3]) callback accounting on a 3024×1964 drawable.")
+            print("Verified \(args[2]) \(args[3]) \(trial.profile.rawValue) callback accounting on a 3024×1964 drawable.")
         }
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         exit(0)
     }
+}
+
+if CommandLine.arguments.dropFirst() == ["test"] {
+    Trial.verify()
+    Delivery.verifyAccounting()
+    print("Verified presentation schedules, input profiles and frame accounting.")
+    exit(0)
 }
 
 MainActor.assumeIsolated {

@@ -41,6 +41,7 @@ final class Application: NSObject, NSApplicationDelegate {
     private var checkTicks = 0
     private var wakeCheck = WakeCheck()
     private var authorizedCheckQuit = false
+    private var trial: PlaybackTrial?
     private var firstFrame = FirstFrame()
     private var delivery = DisplayHealth()
     private var reportTimings = false
@@ -65,6 +66,7 @@ final class Application: NSObject, NSApplicationDelegate {
             reportTimings = measure
         }
         offline = automated || launch == .offline
+        shell.onTrial = { [weak self] in self?.beginTrial() }
         shell.onConnect = { [weak self] in self?.connect() }
         shell.onPair = { [weak self] in self?.pair($0, $1, $2) }
         shell.onQuit = { [weak self] in
@@ -350,6 +352,7 @@ final class Application: NSObject, NSApplicationDelegate {
             }
         case .restricted(let value):
             guard restricted != value else { return }
+            if value { cancelTrial() }
             restricted = value
             decoded = false
             let now = CACurrentMediaTime()
@@ -431,10 +434,64 @@ final class Application: NSObject, NSApplicationDelegate {
     }
 
     private func endVideo() {
+        cancelTrial()
         if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
         generation &+= 1
         renderer?.reset(generation: generation)
         restricted = false
+    }
+
+    private func beginTrial() {
+        guard !automated, !validation, !restricted, decoded, trial == nil,
+              machine.isConnected || replay != nil else { return }
+        let start = telemetry.beginTrial()
+        trial = PlaybackTrial(now: start, attempt: attempt)
+        shell.trialBadge("Measuring · 60 s")
+        // Allow final display callbacks to drain, keyed to the original input
+        // timestamps. A later replay/connection cannot finish this trial.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Telemetry.trialDuration + 0.5) { [weak self] in
+            self?.completeTrial(start: start)
+        }
+    }
+
+    private func completeTrial(start: Double, retries: Int = 25) {
+        guard let current = trial, current.start == start else { return }
+        guard let window = telemetry.finishTrial(requireSettled: retries > 0) else {
+            if retries > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                    self?.completeTrial(start: start, retries: retries - 1)
+                }
+            }
+            return
+        }
+        let report = current.report(now: CACurrentMediaTime(), attempt: self.attempt, video: window)
+        self.trial = nil
+        self.shell.trialBadge("Saving results…")
+        let id = self.generation
+        self.work.async { [weak self] in
+            let message: String
+            do {
+                let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                       appropriateFor: nil, create: true)
+                try report.save(in: root.appendingPathComponent("LumaDeck", isDirectory: true))
+                let state = report.settled ? "Saved" : "Saved incomplete"
+                message = "\(state) · \(window.counts.presented) / \(window.counts.received) shown"
+            } catch { message = "Could not save results" }
+            DispatchQueue.main.async {
+                guard let self, self.generation == id, self.trial == nil else { return }
+                self.shell.trialBadge(message)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                    guard let self, self.generation == id, self.trial == nil else { return }
+                    self.shell.trialBadge(nil)
+                }
+            }
+        }
+    }
+
+    private func cancelTrial() {
+        if trial != nil { _ = telemetry.finishTrial() }
+        trial = nil
+        shell.trialBadge(nil)
     }
 
     private func tick() {
@@ -443,6 +500,11 @@ final class Application: NSObject, NSApplicationDelegate {
         if let attempt, machine.isConnected, !restricted, attempt.health.stale(now) || attempt.health.frozen(now) {
             receive(.lost("The console stopped sending media.", retry: true), id: attempt.id)
             return
+        }
+        if let start = trial?.start {
+            trial?.sample(queued: attempt?.sound.queuedFrames ?? 0, visible: shell.expectsPresentation)
+            let remaining = Int(ceil(Telemetry.trialDuration - (now - start)))
+            shell.trialBadge(remaining > 0 ? "Measuring · \(remaining) s" : "Finishing…")
         }
         let last = telemetry.lastPresentation(generation: generation, since: delivery.since)
         if let attempt, machine.isConnected,
@@ -480,7 +542,7 @@ final class Application: NSObject, NSApplicationDelegate {
             let rate = video.mbps.map { String(format: "%.1f", $0) } ?? "—"
             let audio = session.sound
             return "\nVideo \(rate) Mb/s · lost \(video.lost) · recovered \(video.recovered)" +
-                   "\nAudio \(audio.status) · gaps \(audio.underruns) · dropped frames \(audio.droppedFrames)"
+                   "\nAudio \(audio.status) · queued \(audio.queuedFrames) · gaps \(audio.underruns) · dropped frames \(audio.droppedFrames)"
         } ?? ""
         shell.diagnostics(telemetry.snapshot() + extras)
     }

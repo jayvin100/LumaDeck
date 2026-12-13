@@ -15,6 +15,8 @@ uint32_t ld_audio_push(LDAudio *stream, const int16_t *pcm, uint32_t frames);
 // One consumer. Direct calls are for offline tests with no running output unit.
 // Always writes the requested number of frames. Returns non-padding frames.
 uint32_t ld_audio_pull(LDAudio *stream, int16_t *output, uint32_t frames);
+// Approximate queue depth, including prefill. For diagnostics only.
+uint32_t ld_audio_queued(const LDAudio *stream);
 uint64_t ld_audio_underruns(const LDAudio *stream);
 uint64_t ld_audio_dropped(const LDAudio *stream);
 // Non-padding PCM frames pulled by the output consumer. Excludes discarded backlog.

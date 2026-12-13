@@ -4,10 +4,15 @@ import QuartzCore
 /// All mutable state lives under one lock. No frames, individual timestamps,
 /// configuration values or identifiers are written to disk here.
 final class Telemetry: @unchecked Sendable {
-    private struct Counts: Encodable {
+    struct Counts: Encodable {
         var received = 0, decoded = 0, replaced = 0, rejected = 0
         var submitted = 0, completed = 0, presented = 0, skipped = 0, failed = 0, reused = 0
+        var withinOnePeriod = 0, within25ms = 0, withinTwoPeriods = 0
         var gpuTimeUnavailable = 0, outOfOrderPresentation = 0, gapsOver25ms = 0
+        var settled: Bool {
+            failed == 0 && rejected == 0 && received > 0 && received == decoded &&
+            decoded == submitted + replaced && submitted == completed && submitted == presented + skipped
+        }
     }
 
     private struct Summary: Encodable {
@@ -28,6 +33,7 @@ final class Telemetry: @unchecked Sendable {
         var counts = Counts()
         var gpu = Timing(), latency = Timing(), cadence = Timing()
         var lastPresented = 0.0, lastArrival = 0.0
+        var priorInput = 0.0, inputIntervals = Timing()
 
         init(generation: UInt64, quality: Quality, now: Double) {
             self.generation = generation
@@ -37,7 +43,10 @@ final class Telemetry: @unchecked Sendable {
 
         mutating func observe(_ event: FrameEvent, arrival: Double) {
             switch event {
-            case .received: counts.received += 1
+            case .received:
+                counts.received += 1
+                if priorInput > 0 { inputIntervals.add((arrival - priorInput) * 1_000) }
+                priorInput = arrival
             case .decoded: counts.decoded += 1
             case .rejected: counts.rejected += 1
             case .reused: counts.reused += 1
@@ -62,7 +71,13 @@ final class Telemetry: @unchecked Sendable {
                     return
                 }
                 counts.presented += 1
-                if arrival > 0 { latency.add((time - arrival) * 1_000) }
+                if arrival > 0, time >= arrival {
+                    let delay = time - arrival
+                    latency.add(delay * 1_000)
+                    if delay <= 1.0 / 60 { counts.withinOnePeriod += 1 }
+                    if delay <= 0.025 { counts.within25ms += 1 }
+                    if delay <= 2.0 / 60 { counts.withinTwoPeriods += 1 }
+                }
                 guard time > lastPresented else {
                     counts.outOfOrderPresentation += 1
                     return
@@ -75,6 +90,35 @@ final class Telemetry: @unchecked Sendable {
                 lastPresented = time
                 lastArrival = arrival
             }
+        }
+    }
+
+    // Attribute delayed completion and presentation by original input time.
+    // The ordinary diagnostics and watchdog continue uninterrupted.
+    struct Window: Encodable {
+        let counts: Counts
+        let gpuMS, arrivalToPresentationMS, presentationIntervalMS, inputIntervalMS: Timing.Summary
+    }
+
+    static let trialDuration = 60.0
+    private var trial: Session?
+
+    @discardableResult
+    func beginTrial(clock: () -> Double = CACurrentMediaTime) -> Double {
+        lock.withLock {
+            let start = clock()
+            trial = Session(generation: session.generation, quality: session.requested, now: start)
+            return start
+        }
+    }
+
+    func finishTrial(requireSettled: Bool = false) -> Window? {
+        lock.withLock {
+            guard let t = trial else { return nil }
+            if requireSettled && !t.counts.settled { return nil }
+            trial = nil
+            return Window(counts: t.counts, gpuMS: t.gpu.summary, arrivalToPresentationMS: t.latency.summary,
+                          presentationIntervalMS: t.cadence.summary, inputIntervalMS: t.inputIntervals.summary)
         }
     }
 
@@ -99,6 +143,7 @@ final class Telemetry: @unchecked Sendable {
     func reset(generation: UInt64, quality: Quality, rejectEarlier: Bool = false) {
         lock.withLock {
             let now = CACurrentMediaTime()
+            trial = nil
             earliestArrival = rejectEarlier ? now : 0
             session = Session(generation: generation, quality: quality, now: now)
         }
@@ -108,6 +153,9 @@ final class Telemetry: @unchecked Sendable {
         lock.withLock {
             guard session.generation == generation, arrival >= earliestArrival else { return }
             session.observe(event, arrival: arrival)
+            if let start = trial?.start, arrival >= start, arrival < start + Self.trialDuration {
+                trial?.observe(event, arrival: arrival)
+            }
         }
     }
 

@@ -25,6 +25,8 @@ final class Trial: @unchecked Sendable {
     let fx: FX?
     let cubic: Cubic?
     let appearance: Appearance?
+    let truth: Truth?
+    let challenger: Challenger.Upscale?
     private var readback: MTLBuffer?
     private let accuracy: Bool
     private var worstRMSE = 0.0, maxDifference = 0.0
@@ -38,7 +40,8 @@ final class Trial: @unchecked Sendable {
     var metadata = 0
 
     init(mode: Quality, comparePixels: Bool = false, accuracy: Bool = false,
-         metalFX: Bool = false, filter: Bool = false, compareRGB: Bool = false) throws {
+         metalFX: Bool = false, filter: Bool = false, compareRGB: Bool = false,
+         candidate: Challenger? = nil, score: Bool = false) throws {
         self.accuracy = accuracy
         guard let device = MTLCreateSystemDefaultDevice(), let commands = device.makeCommandQueue()
         else { stop("Metal device unavailable") }
@@ -47,7 +50,9 @@ final class Trial: @unchecked Sendable {
         guard CVMetalTextureCacheCreate(nil, nil, device, nil, &result) == kCVReturnSuccess, let result
         else { stop("Texture cache unavailable") }
         cache = result
-        name = metalFX ? "MetalFX" : filter ? "Cubic" : mode.rawValue
+        name = candidate?.rawValue ?? (metalFX ? "MetalFX" : filter ? "Cubic" : mode.rawValue)
+        challenger = try candidate?.make(device)
+        truth = score ? try Truth(device: device) : nil
         cubic = filter ? try Cubic(device: device) : nil
         fx = metalFX ? try FX(device: device) : nil
         appearance = compareRGB ? try Appearance(device: device) : nil
@@ -57,7 +62,7 @@ final class Trial: @unchecked Sendable {
             resourcePrefix: accuracy ? "FP32" : "FSRCNNX") : nil
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float,
             width: 3024, height: 1964, mipmapped: false)
-        desc.usage = compareRGB ? [.renderTarget, .shaderRead] : .renderTarget
+        desc.usage = compareRGB || score ? [.renderTarget, .shaderRead] : .renderTarget
         desc.storageMode = .private
         guard let output = device.makeTexture(descriptor: desc) else { stop("Surface allocation failed") }
         target = output
@@ -88,7 +93,7 @@ final class Trial: @unchecked Sendable {
         metadata += 1
         let planes = try VideoPlanes(frame.buffer, color: color, cache: cache)
         guard let command = queue.makeCommandBuffer() else { stop("No command buffer") }
-        let luma = try scaler?.encode(planes.luma, into: command) ?? planes.luma
+        let luma = try challenger?(planes.luma, command) ?? scaler?.encode(planes.luma, into: command) ?? planes.luma
         if let cubic {
             cubic.encode(planes: planes, color: color, target: target, command: command)
         } else if let fx {
@@ -97,6 +102,7 @@ final class Trial: @unchecked Sendable {
             try compositor.encode(luma: luma, chroma: planes.chroma, uniforms: color.uniforms,
                                   into: target, command: command)
         }
+        try truth?.encode(target, index: pictures, command: command)
         if let appearance, let reference {
             let expected = try reference.encode(planes.luma, into: command)
             try compositor.encode(luma: expected, chroma: planes.chroma, uniforms: color.uniforms,
@@ -124,6 +130,7 @@ final class Trial: @unchecked Sendable {
         let waitReturn = CACurrentMediaTime()
         guard command.status == .completed, command.gpuStartTime > 0, command.gpuEndTime > command.gpuStartTime
         else { stop("Invalid GPU result") }
+        truth?.collect(index: pictures)
         appearance?.collect()
         if let readback {
             let bytes = luma.width * luma.height * 2
@@ -175,6 +182,7 @@ final class Trial: @unchecked Sendable {
         let limiter = Counter(total)
         player.play(loop: true, submit: { bytes, arrival in
             guard limiter.take() else { return false }
+            self.truth?.observe(bytes)
             return decoder.push(bytes, arrival: arrival)
         }, ended: {
             decoder.finish()
@@ -183,6 +191,7 @@ final class Trial: @unchecked Sendable {
         guard done.wait(timeout: .now() + Double(total) / 20 + (accuracy ? 75 : 10)) == .success, pictures == total else {
             stop("Incomplete replay")
         }
+        truth?.report()
         if repetitions > 0 {
             let raw = try JSONEncoder().encode(["gpuMS": rawGPU, "arrivalToWaitReturnMS": rawWait])
             print("raw", String(decoding: raw, as: UTF8.self))
@@ -228,16 +237,22 @@ do {
     guard args.count == 4 else { stop("Expected a renderer, fixture path and operation") }
     let fx = args[1] == "MetalFX"
     let filter = args[1] == "Cubic"
-    guard let mode = Quality(rawValue: fx || filter ? "Direct" : args[1]) else {
+    let candidate = Challenger(rawValue: args[1])
+    let score = args[3] == "truth"
+    if score && URL(fileURLWithPath: args[2]).standardizedFileURL != URL(fileURLWithPath: ".build/reference.hevc").standardizedFileURL {
+        stop("Only the generated reference clip has matching high-resolution frames")
+    }
+    guard let mode = Quality(rawValue: fx || filter || candidate != nil ? "Direct" : args[1]) else {
         stop("Expected a fixed renderer")
     }
     let compareRGB = args[3] == "appearance"
     let timed = args[3] == "bench"
     let exact = args[3] == "exact" && mode == .playback
     let accuracy = args[3] == "accuracy" && (mode == .playback || mode == .advanced)
-    guard args[3] == "verify" || exact || accuracy || compareRGB || (timed && ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1")
+    guard args[3] == "verify" || score || exact || accuracy || compareRGB || (timed && ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1")
     else { stop("Use the idle gate") }
-    let trial = try Trial(mode: mode, comparePixels: exact, accuracy: accuracy, metalFX: fx, filter: filter, compareRGB: compareRGB)
+    let trial = try Trial(mode: mode, comparePixels: exact, accuracy: accuracy, metalFX: fx, filter: filter, compareRGB: compareRGB,
+                          candidate: candidate, score: score)
     try trial.play(URL(fileURLWithPath: args[2]), repetitions: timed ? 3 : 0)
 } catch {
     stop("Pipeline check failed \(error)")

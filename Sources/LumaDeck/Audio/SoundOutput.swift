@@ -11,10 +11,19 @@ final class SoundOutput: @unchecked Sendable {
     private var stream: Stream?
     private var priorUnderruns: UInt64 = 0
     private var priorDrops: UInt64 = 0
+    private var priorRendered: UInt64 = 0
     private var unavailable = "waiting"
 
     var status: String {
         lock.withLock { stream?.status ?? unavailable }
+    }
+
+    var renderedFrames: UInt64 {
+        lock.withLock { priorRendered + (stream.map { ld_audio_rendered($0.ring) } ?? 0) }
+    }
+
+    var queuedFrames: UInt32 {
+        lock.withLock { stream.map { ld_audio_queued($0.ring) } ?? 0 }
     }
 
     var underruns: UInt64 {
@@ -57,6 +66,7 @@ final class SoundOutput: @unchecked Sendable {
             if let old {
                 priorUnderruns += ld_audio_underruns(old.ring)
                 priorDrops += ld_audio_dropped(old.ring)
+                priorRendered += ld_audio_rendered(old.ring)
             }
             stream = next
             return old

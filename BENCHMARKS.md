@@ -184,3 +184,31 @@ Installed playback still requires qualification for smoothness. The counts do no
 ### Single-pass reconstruction
 
 The [cubic experiment](Experiments/Pipeline/README.md) evaluates Catmull–Rom interpolation with local extrema clamping on both luma and chroma directly in the output pass. Against the dense reference, mixed and motion RGB RMSE were 56.91 and 95.18 PQ steps respectively. Peaks were 438.35 and 487.50. The fraction of pixels with any channel differing by over four steps was 31.07% and 85.58%. All 240 frames passed the metadata checks. This is closer than the tested MetalFX path by RMSE but still a material change. Two timing preflights failed after 120 samples each. GPU utilization frequently held at 11%. No cubic timing was recorded. A further screen comparison queued after the second preflight did not start.
+
+## Build 5 · reconstruction accuracy
+
+A coordinated ordinary launch confirmed visible gameplay and working controls. The owner noticed audio and video issues. The one-minute report saved, despite the countdown being hard to find. The idle preflight did not pass before play. This was a functional check. Personal results and footage stay outside Git.
+
+### Independent high-resolution comparison
+
+[Protocol and commands](Experiments/Challengers/README.md). The generated Main10 PQ reference stream contained 120 frames at 41.575 Mb/s, SHA-256 `02038a5067788ae77e3ffc403468872d3d74c036f97c32961f00a8fbb4a5a061`. The ordered 20 original RGB images hashed to `6bf7d63fe3b33917f565cb633d49e1eb46274c3e70fbcfb8b421ad4ac802bb27`. The comparator checks both digests before publishing an aggregate. Replay and both metadata blocks passed for all eight methods. The three new candidates and playback each passed on all three clips. Selective playback matched dense luma bit for bit on all 360 images.
+
+Errors in 10-bit PQ steps against original RGB before downsampling and encoding. Each row pools 102,876,480 picture pixels including 13,138,915 edge pixels and 317,624 highlight pixels. The HUD region has 1,021,440 pixels. Last column is the average absolute change in frame RMSE across 18 sampled pairs within shots. It cannot establish shimmer or motion quality.
+
+| Method | RGB RMSE | MAE | Edge RMSE | HUD RMSE | Highlight RMSE | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dense and playback, individually | 22.335 | 8.351 | 59.822 | 69.882 | 16.023 | 0.425 |
+| Hybrid | 23.391 | 8.710 | 62.600 | 69.882 | 17.752 | 0.630 |
+| Packed | 23.705 | 8.859 | 63.129 | 72.090 | 16.125 | 0.427 |
+| Directional | 24.287 | 8.958 | 64.708 | 72.458 | 15.955 | 0.424 |
+| Cubic | 25.359 | 9.282 | 67.866 | 71.614 | 19.296 | 0.414 |
+| MetalFX | 26.100 | 10.086 | 68.133 | 79.730 | 18.988 | 0.423 |
+| Direct | 26.295 | 9.702 | 70.382 | 72.356 | 25.262 | 0.396 |
+
+The fixed playback path had the lowest overall error here. Hybrid changed the HUD result very little but had larger differences between sampled frames. Directional had the lowest highlight error. None of these results establishes a perceptual ranking across games.
+
+### Training and implementation checks
+
+- Packed weights SHA-256 `86e6b63359bed78dce9e2f666bc1d61e863087b983df5bda67f6b3ebc3017a90` after 3,000 steps. Held-out NumPy luma RMSE against the teacher was 0.007785, 0.012448, 0.021207 and 0.011141. Peak error was 0.296445. The separate Metal implementation check against NumPy had worst phase RMSE 0.001609, peak 0.006836 and exact flat-field agreement.
+- Directional filters SHA-256 `a433551637516758a81136be513201f636570dab4fc719e4f8ab7d35b149e73d`. The held-out CPU comparison pooled 589,824 samples. RMSE was 0.013546 against the teacher, compared with 0.030177 for bilinear. Peak error was 0.234863.
+- Hybrid matched its own full recalculation on 14 synthetic checks. It can preserve a partly cubic result when a pan stops on a repeated image.

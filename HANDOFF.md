@@ -1,15 +1,17 @@
 # Handoff · 2026-12-13
 
-Branch `main`, 0.1.0 build 4. A private, standalone preview is installed in `~/Applications/LumaDeck.app`. Build 4 has been tested offline only. The last owner-coordinated check on build 3 verified the console in rest mode. Coordinate with the owner again before any further live work. Avoid launching the app normally during development because it attempts to connect automatically.
+Branch `main`, 0.1.0 build 5. The standalone preview is installed in `~/Applications/LumaDeck.app`. The owner confirmed normal launch to an awake console, game video and working controls. A coordinated one-minute check saved successfully. The owner noticed problems with both audio and video. Session results stay local. Coordinate with the owner again before any further live work. Avoid launching the app normally during development because it attempts to connect automatically.
 
 ## What to try next
 
-1. When the owner is at the Mac, start the installed app normally with the console free. Allow Local Network access for LumaDeck if prompted. If needed, check Privacy & Security → Local Network, then press ⌘K. **The registration is already saved.** Leave the original client, preferences and Dock intact.
-2. Verify an ordinary launch can reach the console and enter fullscreen. The validation executable succeeded, but the independently launched app exhausted its retry budget before receiving a response. The pairing was loaded. LumaDeck was absent from the Local Network list and the system prompt was inaccessible to automation. Local Network access is the first thing to check. Its exact state was not established.
+1. Reproduce bursty delivery and audio starvation offline. Verify queue behavior and the visibility of the measurement badge. Keep the existing registration, original client, preferences and Dock intact.
+2. Compare the [three reconstruction approaches](Experiments/Challengers/README.md) at matched output size and score actual presentations under irregular arrivals. Verify image quality separately.
 3. Check audio with ⌘I, listen to startup, then check the controller, disconnect, reconnect, quit, drift and route scenarios in [TESTING.md](TESTING.md). ⇧⌘D disconnects without sending rest. Explicit connected ⌘Q requests rest. Do not test during gameplay.
 4. Continue [qualification](BENCHMARKS.md) at idle. Use one playback path with the intact 16-channel model. No model or quality options in the app. Use the named fixed controls only for offline regression work. Use fresh agents with identical briefs for council reviews.
 
 ## Verified
+
+- Build 5 passed 72 offline tests and installed with a verified signature and executable match. A fresh review found a race between measurement start and frame admission and an insufficient fixed completion wait. The app now arms under the telemetry lock and allows a bounded drain before saving. The owner could not see the countdown during play even though the report saved.
 
 - Build 4 passed 61 offline tests, all 15 native and 16 small Core ML checks, 34 GPU equality and 19 context cases. The packaged replay decoded 120, presented 117, replaced two and skipped one. The four screen-sized accounting checks passed with arrival and link scheduling on the mixed and scrolling clips. Callback accounting does not qualify cadence.
 - [The independent reviews](COUNCIL.md) cover one common snapshot. The single playback path matched dense reconstruction on all 240 decoded images including final RGB. [Measurements](BENCHMARKS.md) show lower mixed mean GPU time, slow returns to motion and no established 2× gain at comparable quality. The lab has separate Core ML, two Winograd, MetalFX and single-pass cubic trials.
@@ -28,7 +30,7 @@ Earlier review identified startup callback ordering, lost prewarm completion, st
 The first HDR check observed missing mastering and content-light metadata. The fallback now snapshots in-band SEI per picture before asynchronous decode, preserves compressed bytes and honors valid Core Video attachments. Tests include truncated messages. The Apple lab resolves a physical path for its Swift module cache.
 
 - Before build 4 a screen-sized synthetic trial passed callback accounting for immediate Spatial and Advanced and for display-link-gated Spatial. Two timing preflights failed because of other activity. Cold launches skipped or replaced some images. Review [measurements](BENCHMARKS.md) before making performance claims. Long gameplay, perceptual parity, actual ANE placement, energy and thermal behavior remain open.
-- Link Device, restricted screens, already-awake startup, physical DualSense input, intentional leave-on disconnect, actual keyboard-driven rest and network-loss recovery need interactive verification.
+- Link Device, restricted screens, complete DualSense coverage on both transports, intentional leave-on disconnect, actual keyboard-driven rest and network-loss recovery need interactive verification.
 - The replay reader expects a bounded Annex B stream with AUD and low-delay pictures. Output geometry assumes a full visible surface. The client saves one private IPv4 address and console identity. A changed address currently requires pairing again.
 - Trigger feedback covers a subset of shapes at standard intensity. Touch at exact center can resemble a lift. Rumble is approximate. See [Sony's macOS haptics limitations](https://www.playstation.com/en-us/support/hardware/pair-dualsense-controller-bluetooth/). No microphone or internet mode.
 

@@ -34,6 +34,7 @@ private final class VideoSurface: NSView {
 
 @MainActor
 final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
+    var onTrial: () -> Void = {}
     var onConnect: () -> Void = {}
     var onPair: (String, String, String) -> Void = { _, _, _ in }
     var onDisconnect: () -> Void = {}
@@ -46,6 +47,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     var layer: CAMetalLayer { surface.metalLayer }
     private let model = LobbyState()
     private let home: NSHostingView<Lobby>
+    private let badge = NSTextField(labelWithString: "")
     private let overlay = NSTextField(labelWithString: "")
     private var transitioning = false
     private var pendingFullscreen: Bool?
@@ -92,6 +94,17 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
             overlay.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -16),
             overlay.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 15)
         ])
+        badge.isHidden = true
+        badge.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        badge.textColor = .white
+        badge.backgroundColor = NSColor.black.withAlphaComponent(0.76)
+        badge.drawsBackground = true
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(badge)
+        NSLayoutConstraint.activate([
+            badge.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor, constant: 16),
+            badge.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16)
+        ])
         model.primary = { [weak self] in
             guard let self else { return }
             if self.model.busy { self.onDisconnect() }
@@ -133,6 +146,10 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
 
     func askLogin() { model.prompt = .login }
     func dismissLogin() { if model.prompt == .login { model.prompt = nil } }
+    func trialBadge(_ text: String?) {
+        badge.stringValue = text.map { "  " + $0 + "  " } ?? ""
+        badge.isHidden = text == nil
+    }
     func diagnostics(_ text: String) { overlay.stringValue = text }
     func setController(_ present: Bool) { model.controller = present }
 
@@ -199,6 +216,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         }
         let video = menu("Video")
         action(video, "Show Diagnostics", #selector(toggleDiagnostics(_:)), "i")
+        action(video, "Measure 60 Seconds of Playback", #selector(measurePlayback), "b")
         video.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
             .keyEquivalentModifierMask = [.command, .control]
         NSApp.mainMenu = bar
@@ -208,6 +226,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(measurePlayback): return videoVisible
         case #selector(connect): return idle && model.paired
         case #selector(pair), #selector(openReplay): return idle
         case #selector(disconnect): return videoVisible || model.busy
@@ -215,6 +234,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         }
     }
 
+    @objc private func measurePlayback() { onTrial() }
     @objc private func quit() { onQuit() }
     @objc private func disconnect() { model.prompt = nil; onDisconnect() }
     @objc private func connect() { show(); onConnect() }

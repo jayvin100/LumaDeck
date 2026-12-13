@@ -123,6 +123,14 @@ final class Renderer: @unchecked Sendable {
     private var failedQuality: Quality?
     private var skippedAfterWait = false
 
+    #if LUMADECK_LAB
+    // Configure once before prepare(). Only the render worker invokes these.
+    var labUpscale: ((MTLTexture, MTLCommandBuffer) throws -> MTLTexture)?
+    var labPresentationTime: ((UInt64) -> CFTimeInterval)?
+    var labSplit = false
+    var labDiscardedGPU: ((UInt64, Double) -> Void)?
+    #endif
+
     init(layer: CAMetalLayer, measure: @escaping Measure,
          failure: @escaping @Sendable (UInt64, String) -> Void) throws {
         guard let device = MTLCreateSystemDefaultDevice(), let commands = device.makeCommandQueue() else {
@@ -242,17 +250,56 @@ final class Renderer: @unchecked Sendable {
                 output = color.output
             }
             let planes = try VideoPlanes(frame.buffer, color: color, cache: cache)
-            guard let command = commands.makeCommandBuffer() else {
+            guard let reconstruction = commands.makeCommandBuffer() else {
                 throw RenderError("Could not create a Metal command buffer.")
             }
-            let y = try model?.encode(planes.luma, into: command) ?? planes.luma
+            #if LUMADECK_LAB
+            let y: MTLTexture
+            if mode == .direct, let labUpscale {
+                y = try labUpscale(planes.luma, reconstruction)
+            } else {
+                y = try model?.encode(planes.luma, into: reconstruction) ?? planes.luma
+            }
+            #else
+            let y = try model?.encode(planes.luma, into: reconstruction) ?? planes.luma
+            #endif
             guard current() else { event(.rejected); return }
-            guard let drawable = layer.nextDrawable() else { event(.failed); return }
+            #if LUMADECK_LAB
+            let command: MTLCommandBuffer
+            let acquired: CAMetalDrawable?
+            let reconstructionMS: Double
+            if labSplit && (model != nil || labUpscale != nil) {
+                // Overlap reconstruction with drawable acquisition. Drain the
+                // first command before any exit can release the planes or slot.
+                reconstruction.commit()
+                acquired = layer.nextDrawable()
+                reconstruction.waitUntilCompleted()
+                let start = reconstruction.gpuStartTime, end = reconstruction.gpuEndTime
+                guard reconstruction.status == .completed, start > 0, end > start,
+                      let composition = commands.makeCommandBuffer() else {
+                    throw RenderError("Split reconstruction failed or timing unavailable.")
+                }
+                reconstructionMS = 1000 * (end - start)
+                command = composition
+            } else {
+                acquired = layer.nextDrawable()
+                reconstructionMS = 0
+                command = reconstruction
+            }
+            #else
+            let command = reconstruction
+            let acquired = layer.nextDrawable()
+            let reconstructionMS = 0.0
+            #endif
+            guard let drawable = acquired else { event(.failed); return }
             // Display waits sometimes outlast an entire source period. If a
             // newer frame arrived while blocked, let it take this slot instead.
             guard current() else { event(.rejected); return }
             if !skippedAfterWait, lock.withLock({ mailbox.pending != nil }) {
                 skippedAfterWait = true
+                #if LUMADECK_LAB
+                if reconstructionMS > 0 { labDiscardedGPU?(sequence, reconstructionMS) }
+                #endif
                 event(.replaced)
                 return
             }
@@ -271,7 +318,8 @@ final class Renderer: @unchecked Sendable {
                 withExtendedLifetime(planes) {
                     if completed.status == .completed {
                         let start = completed.gpuStartTime, end = completed.gpuEndTime
-                        event(.completed(gpuMS: start > 0 && end > start ? 1000 * (end - start) : 0))
+                        let ms = start > 0 && end > start ? reconstructionMS + 1000 * (end - start) : 0
+                        event(.completed(gpuMS: ms))
                     } else {
                         event(.failed)
                         if let self, self.lock.withLock({ self.mailbox.generation == generation }) {
@@ -281,7 +329,15 @@ final class Renderer: @unchecked Sendable {
                 }
                 self?.finished()
             }
+            #if LUMADECK_LAB
+            if let target = labPresentationTime?(sequence) {
+                command.present(drawable, atTime: target)
+            } else {
+                command.present(drawable)
+            }
+            #else
             command.present(drawable)
+            #endif
             submitted = true
             event(.submitted)
             command.commit()

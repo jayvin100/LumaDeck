@@ -49,6 +49,10 @@ Locations below refer to the frozen tree. Severity reflects impact if triggered.
 | High | Normal app launch failed to contact the console in build 3 despite successful dedicated validation. | Cause unconfirmed. Confirm Local Network, saved Keychain access and one-click play after upgrade with the owner. Avoid new signing identities or permission changes without evidence and approval. |
 | Medium | The controller lost its final neutral snapshot when `attempt` was cleared first in `Application.swift` lines 289–292. Failed audio startup only logged an error in `SoundOutput.swift` lines 93–103. Video loss and recovery reports were discarded in `Transport.c` lines 265–270. | Retire the controller before clearing the destination. Expose compressed video payload rate, loss, recovery, audio output status and non-padding PCM pulls. Physical delivery, drift and button-to-photon timing still need validation. |
 
+## Build 5 implementation follow-up
+
+All three proposed algorithms now run in the [same offline harness](Experiments/Challengers/README.md). The directional variant predicts four 2× phases before display resampling. The packed variant uses 2,448 weighted products per source pixel and trained on synthetic pairs. The hybrid preserves the full network in regions its classifier protects. The display lab tests both early reconstruction and explicit presentation times. Normal launch to an awake console with working input succeeded. A live minute exposed audio and video issues. Keep the original client available through qualification.
+
 ## Decision rules for the next round
 
 1. Score all due sources, including lost and replaced frames. Test immediate delivery, split submission and target-time scheduling with controlled jitter and bursts. Aim for ≥99.5% delivered and ≥99% within 25 ms of arrival. Report 16.67 and 33.33 ms deadlines too. Reject a persistent frame of added latency. Validate a stable display refresh before interpreting interval counts.

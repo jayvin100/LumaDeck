@@ -2,7 +2,7 @@
 
 A personal Apple Silicon PS5 Remote Play client for a local network. The 0.1 build pairs independently, decodes low-delay HEVC in VideoToolbox, scales luma in Metal, and outputs extended-range RGB to a native macOS window. The offline lab uses the same decoder and renderer as live play.
 
-**Status** · Build 4 has one playback path. Build 3 streamed real 1080p P010 PQ video and received audio in an owner-coordinated test. Wake and return to rest were verified. An ordinary launch loaded the saved pairing but could not reach the console. Its macOS Local Network permission still needs checking at the Mac. See [HANDOFF.md](HANDOFF.md) for the remaining acceptance work.
+**Status** · Build 5 has one playback path. The owner confirmed that a normal launch reached an awake console, showed gameplay and accepted controller input. Build 3 previously verified wake, hardware-decoded P010 PQ video, PCM delivery and return to rest. A quality-preserving 2× speedup and sustained performance remain unproven. See [HANDOFF.md](HANDOFF.md) for the remaining acceptance work.
 
 ## Play
 
@@ -16,11 +16,12 @@ On subsequent launches LumaDeck checks the saved address and console identity. I
 | Disconnect and leave console on | ⇧⌘D |
 | Quit and request rest if still connected | ⌘Q |
 | Toggle diagnostics | ⌘I |
+| Measure 60 seconds during playback | ⌘B |
 | Open a raw offline replay | ⌘O |
 
 Only the app's explicit Quit action requests rest. Use **Disconnect and Leave Console On** before quitting if the console should stay awake. System termination, sleep, window close and link loss leave it on. Reconnect manually after Mac sleep.
 
-**Video** contains diagnostics and fullscreen controls. Play uses a single native Metal renderer with the intact 16-channel FSRCNNX model. No preset choice is required or saved. It reuses unchanged neural luma regions and recomposes every frame with the current chroma and HDR data. The app bundle ships one model. Other implementations compile only in separate offline experiments. See the [council review](COUNCIL.md) and [performance record](BENCHMARKS.md). Matching a neural model alone does not establish visual parity with the old client.
+**Video** contains diagnostics, measurement and fullscreen controls. For a [one-minute check](TESTING.md#one-minute-check), choose **Measure 60 Seconds of Playback** on the Mac. The report contains local aggregate counters only. Play uses a single native Metal renderer with the intact 16-channel FSRCNNX model. No preset choice is required or saved. It reuses unchanged neural luma regions and recomposes every frame with the current chroma and HDR data. The app bundle ships one model. Other implementations compile only in separate offline experiments. See the [council review](COUNCIL.md) and [performance record](BENCHMARKS.md). Matching a neural model alone does not establish visual parity with the old client.
 
 ## Build on the target Mac
 

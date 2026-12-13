@@ -45,6 +45,15 @@ The named control renderers compile only in the standalone lab. The app rejects 
 
 Wait for the owner to confirm a free console for each live test. Keep the fallback closed while connected. Never run these checks as part of an automated build. On a fresh Mac use Pair PS5. If the app already offers Connect, use the saved pairing. Resolve any Local Network prompt locally. A command-line launch and a Finder launch may have different access. Always verify the ordinary launch separately.
 
+### One-minute check
+
+With video visible on the **Mac**, choose **Video → Measure 60 Seconds of Playback** (⌘B). The badge is in the upper right of the Mac window. Only the owner controls the game. Wait for **Saved**. A restriction or a disconnect cancels the run and preserves the previous file. Confirm freshness before interpreting the local report. The app atomically replaces `~/Library/Application Support/LumaDeck/LastTrial.json` for live play and `LastReplay.json` for a sufficiently long manual replay. Automated smoke and validation modes cannot start a trial. Do not upload these files.
+
+- The video window covers 60 seconds of compressed arrivals. The app allows another 0.5 to 3 seconds for callbacks. **Saved incomplete** means the accounting failed to settle. Check for hidden samples, GPU timestamps missing, callback order errors, rejects, skips and replacements even on a settled trial.
+- Use all received pictures as the denominator for display and deadline fractions. Presentation timing starts at local compressed input. Interarrival intervals refer to video, never gamepad events. Out-of-order callbacks are excluded from interval calculations. Gaps above 25 ms can include irregular arrivals or refresh behavior.
+- The other counters span `counterSeconds`, including callback drain. The payload rate is a mean. PCM pulled excludes padding. Sampled queue depth can miss short extremes. Zero underruns alone cannot establish audible playback. Listen and check synchronization separately. Peak resident memory covers the process lifetime.
+- A coordinated live check without a passing idle preflight establishes functionality and can aid diagnosis. Controlled comparisons use the separate benchmark protocol.
+
 ### Optional live validation with a saved pairing
 
 The following diagnostic commands contact the actual console. Use only during the agreed test. `--verify-standby` sends a targeted status query and waits for a matching rest response. It does not send a wake or rest command. `--verify-wake-and-quit` requires a matching console in standby at preflight. It requests wake, connects without controller input and shows video in a window. If the console is already awake when the attempt checks again, validation aborts. Only the attempt that requested wake may request rest, after 12 connected seconds and a successful presentation within the last two seconds. Loss or cancellation discards that permission. Validation never retries a lost session. Without evidence after 45 connected ticks it disconnects and leaves the console on. A local login prompt can still require the owner. Monitor the run. Verify the outcome with a separate standby check.

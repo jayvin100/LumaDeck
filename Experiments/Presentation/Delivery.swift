@@ -5,7 +5,9 @@ import QuartzCore
 final class Delivery: @unchecked Sendable {
     private struct Source {
         var arrival = 0.0, shown = 0.0, gpu = 0.0
-        var decoded = false, replaced = false, submitted = false, skipped = false
+        var discardedGPU = 0.0
+        var decoded = false, replaced = false, submitted = false, skipped = false, rejected = false
+        var targeted = false, lateTarget = false
     }
     private let lock = NSLock()
     private var slots: [Source]
@@ -14,6 +16,25 @@ final class Delivery: @unchecked Sendable {
     init(warmup: Int, count: Int) {
         self.warmup = warmup
         slots = Array(repeating: Source(), count: count + warmup)
+    }
+
+    // Anchor warmup and measurement separately, so a slow cold decoder setup
+    // cannot put all measured targets in the past. Never rephase on jitter.
+    func target(_ sequence: UInt64, delayMS: Double, now: Double) -> Double {
+        lock.withLock {
+            let i = Int(sequence - 1)
+            let first = i < warmup ? 0 : warmup
+            let origin = slots[first].arrival
+            guard origin > 0, slots[i].arrival > 0, !slots[i].targeted else { stop("Invalid target") }
+            let time = origin + Double(i - first) / 60 + delayMS / 1000
+            slots[i].targeted = true
+            slots[i].lateTarget = now >= time
+            return time
+        }
+    }
+
+    func discard(_ sequence: UInt64, _ gpuMS: Double) {
+        lock.withLock { slots[Int(sequence - 1)].discardedGPU = gpuMS }
     }
 
     func record(_ event: FrameEvent, _ sequence: UInt64, _ arrival: Double) {
@@ -34,32 +55,42 @@ final class Delivery: @unchecked Sendable {
             case .presented(let at):
                 guard slots[i].shown == 0, at.isFinite, at > arrival else { stop("Invalid presentation") }
                 slots[i].shown = at
-            case .failed, .rejected, .reused: stop("Unexpected frame event")
+            case .rejected: slots[i].rejected = true
+            case .failed, .reused: stop("Unexpected frame event")
             }
         }
     }
 
     struct Report: Encodable {
         let due, presented, replaced, skipped, withinOnePeriod, within25ms, withinTwoPeriods, gapsOver25ms: Int
-        let scheduledOnePeriod, scheduledTwoPeriods: Int
+        let rejected, targeted, lateTargets, scheduledOnePeriod, scheduled25ms, scheduledTwoPeriods: Int
         let inputFPS, firstArrival, lastArrival, maxSourceLatenessMS: Double
-        let gpuMS, latencyMS, intervalMS: Timing.Summary
+        let gpuMS, discardedGPUMS, latencyMS, intervalMS, inputIntervalMS: Timing.Summary
     }
 
     static func verifyAccounting() {
-        let test = Delivery(warmup: 1, count: 4)
-        let times = [0.98, 1.0, 1.017, 1.033, 1.08]
+        let test = Delivery(warmup: 1, count: 5)
+        let times = [0.80, 1.0, 1.017, 1.033, 1.08, 1.084]
         for (index, t) in times.enumerated() {
             func add(_ event: FrameEvent) { test.record(event, UInt64(index + 1), t) }
             add(.received)
+            if index == 5 { add(.rejected); continue }
             add(.decoded)
-            if index == 2 { add(.replaced); continue }
+            if index == 2 { test.discard(3, 4.5); add(.replaced); continue }
+            let target = test.target(UInt64(index + 1), delayMS: 12, now: t + 0.002)
+            let origin = index == 0 ? t : 1.0
+            guard abs(target - (origin + Double(max(index - 1, 0)) / 60 + 0.012)) < 1e-9 else {
+                stop("Target phase self-test failed")
+            }
             add(.submitted)
+            guard test.report() == nil else { stop("Accepted incomplete callbacks") }
             add(.completed(gpuMS: 5))
             if index == 3 { add(.skipped) }
             else { add(.presented(at: t + 0.01)) }
         }
-        guard let s = test.report(), s.due == 4, s.presented == 2, s.gpuMS.count == 3,
+        guard let s = test.report(), s.due == 5, s.presented == 2, s.gpuMS.count == 3,
+              s.rejected == 1, s.targeted == 3, s.lateTargets == 1, s.inputIntervalMS.count == 4,
+              s.discardedGPUMS.mean == 4.5, s.scheduled25ms == 1, s.within25ms == 2,
               s.skipped == 1, s.replaced == 1, s.withinOnePeriod == 2, s.withinTwoPeriods == 2,
               s.scheduledOnePeriod == 1, s.scheduledTwoPeriods == 1, s.gapsOver25ms == 1,
               abs(s.maxSourceLatenessMS - 30) < 0.001 else { stop("Frame accounting self-test failed") }
@@ -68,22 +99,35 @@ final class Delivery: @unchecked Sendable {
     func report() -> Report? {
         lock.withLock {
             guard slots.allSatisfy({ frame in
-                frame.arrival > 0 && frame.decoded && frame.replaced != frame.submitted &&
-                (frame.submitted ? frame.gpu > 0 && frame.skipped != (frame.shown > 0)
-                                 : frame.gpu == 0 && !frame.skipped && frame.shown == 0)
+                guard frame.arrival > 0 else { return false }
+                if frame.submitted {
+                    return frame.decoded && !frame.rejected && !frame.replaced && frame.gpu > 0 &&
+                           frame.skipped != (frame.shown > 0) && frame.discardedGPU == 0
+                }
+                return (frame.rejected != frame.replaced) && (frame.rejected || frame.decoded) &&
+                       frame.gpu == 0 && !frame.skipped && frame.shown == 0 && !frame.targeted
             }) else { return nil }
             let frames = slots.dropFirst(warmup)
             var gpu = Timing(), latency = Timing(), intervals = Timing()
+            var discarded = Timing(), inputIntervals = Timing()
             var previous = 0.0, fast = 0, middle = 0, two = 0, gaps = 0
             let start = frames.first!.arrival
-            var scheduledFast = 0, scheduledTwo = 0, lateness = 0.0
+            var scheduledFast = 0, scheduledMiddle = 0, scheduledTwo = 0, lateness = 0.0
+            var lastInput = start
             for (offset, f) in frames.enumerated() {
                 // Keep a fixed 60 Hz clock even if the replay is late and rephases.
                 let nominal = start + Double(offset) / 60
                 lateness = max(lateness, f.arrival - nominal)
+                if offset > 0 {
+                    guard f.arrival > lastInput else { stop("Nonmonotonic input") }
+                    inputIntervals.add(1000 * (f.arrival - lastInput))
+                }
+                lastInput = f.arrival
                 if f.gpu > 0 { gpu.add(f.gpu) }
+                if f.discardedGPU > 0 { discarded.add(f.discardedGPU) }
                 if f.shown == 0 { continue }
                 if f.shown <= nominal + 1.0 / 60 { scheduledFast += 1 }
+                if f.shown <= nominal + 0.025 { scheduledMiddle += 1 }
                 if f.shown <= nominal + 2.0 / 60 { scheduledTwo += 1 }
                 let delay = f.shown - f.arrival
                 if delay <= 1.0 / 60 { fast += 1 }
@@ -101,10 +145,13 @@ final class Delivery: @unchecked Sendable {
             return Report(due: frames.count, presented: latency.count, replaced: frames.filter(\.replaced).count,
                           skipped: frames.filter(\.skipped).count, withinOnePeriod: fast, within25ms: middle,
                           withinTwoPeriods: two, gapsOver25ms: gaps,
-                          scheduledOnePeriod: scheduledFast, scheduledTwoPeriods: scheduledTwo,
+                          rejected: frames.filter(\.rejected).count, targeted: frames.filter(\.targeted).count,
+                          lateTargets: frames.filter(\.lateTarget).count, scheduledOnePeriod: scheduledFast,
+                          scheduled25ms: scheduledMiddle, scheduledTwoPeriods: scheduledTwo,
                           inputFPS: Double(frames.count - 1) / (frames.last!.arrival - start),
                           firstArrival: start, lastArrival: frames.last!.arrival, maxSourceLatenessMS: 1000 * lateness,
-                          gpuMS: gpu.summary, latencyMS: latency.summary, intervalMS: intervals.summary)
+                          gpuMS: gpu.summary, discardedGPUMS: discarded.summary, latencyMS: latency.summary,
+                          intervalMS: intervals.summary, inputIntervalMS: inputIntervals.summary)
         }
     }
 }

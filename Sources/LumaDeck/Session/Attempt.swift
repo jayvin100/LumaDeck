@@ -17,6 +17,7 @@ final class Attempt: @unchecked Sendable {
     private let queue = DispatchQueue(label: "LumaDeck.transport", qos: .userInitiated)
     private let cancellation = NSLock()
     private var retiring = false
+    private var inputs = InputQueue() // protected by cancellation
     private var handle: OpaquePointer? // confined to queue
 
     init(id: UInt64, health: MediaHealth, decoder: VideoDecoder, validation: Bool = false, send: @escaping @Sendable (Notice) -> Void) {
@@ -116,10 +117,15 @@ final class Attempt: @unchecked Sendable {
     }
 
     func input(_ snapshot: LDInput) {
-        queue.async { [weak self] in
-            guard let handle = self?.handle else { return }
-            var value = snapshot
-            ld_input(handle, &value)
+        cancellation.withLock {
+            guard !retiring, inputs.enqueue(snapshot) else { return }
+            // Order the drain before stop under the same lock. Transport calls
+            // run outside it, so the controller never waits for ld_input.
+            queue.async { [self] in
+                while var value = cancellation.withLock({ inputs.take() }) {
+                    if let handle { ld_input(handle, &value) }
+                }
+            }
         }
     }
 

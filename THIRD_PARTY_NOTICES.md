@@ -33,6 +33,10 @@ The protobuf compiler and Python protobuf package generate build inputs. FFmpeg 
 
 **LumaDeck uses FSRCNNX x2 8-0-4-1 and 16-0-4-1, © 2017–2021 igv, under LGPL-3.0-or-later.** This covers the [upstream GLSL shaders and weights](https://github.com/chiaki-ng/chiaki-ng/tree/f30da0aaeb96fc0026cc03683153f682352e7d7c/gui/res/shaders) and their Metal and experimental Core ML translations. The 2026-12-13 adaptation combines operations into six compute kernels and adds selective dispatch using exact luma comparisons. The experimental Winograd translations in `Experiments/Dense` use the same parameters and retain the same notices. The repository includes the original sources in `Experiments/Neural/Models` and the translator in `Experiments/Neural/generate.py`. Run `Scripts/neural.sh` to regenerate the Metal sources. The Neural resource directory contains the change notice, GNU GPL v3 and GNU LGPL v3 texts alongside those sources.
 
+## Offline learning tools
+
+The [synthetic teaching set](Experiments/Tutor/README.md) uses the same FSRCNNX source and notices. The hybrid experiment runs the 16-channel translation with its own motion policy. The packed network and directional filters are fitted locally to synthetic teacher outputs. Neither generated samples nor fitted coefficients are tracked or installed. NumPy 2.5.5, MLX 0.32.5 and mlx-metal 0.32.5 are separate development tools in an ignored virtual environment. Retain upstream notices with the corresponding artifacts and review terms before any redistribution.
+
 ## Conditions to preserve
 
 For private use, retain this inventory, the license texts and the source revisions with the build. Before conveying a copy to another person, review the included terms for the actual build.

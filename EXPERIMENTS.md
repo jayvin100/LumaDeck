@@ -19,6 +19,12 @@ These are independent questions. A faster luma kernel does not establish a bette
 - [F](Tests/LumaDeckTests/QualityController.swift) is a lab-only controller that starts on the 8-channel model. The controller observes non-overlapping windows of 120 completions, requires multiple strained windows for a performance downgrade, reacts to pressure and delays promotion. Thresholds are hypotheses. The live app never changes model width.
 - [The integration lab](Experiments/Pipeline/README.md) measures GPU work, callback timing and offscreen completion. The [display experiment](Experiments/Presentation/README.md) compares immediate and display-link-gated submission using [actual presentation timing](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime). See [performance history](BENCHMARKS.md).
 
+## Council implementations
+
+[Three new candidates](Experiments/Challengers/README.md) share the same decoder, compositor and clips. The [synthetic corpus](Experiments/Tutor/README.md) supplies training and held-out teacher examples. The [independent display-resolution reference](Experiments/Reference/README.md) retains high-resolution originals before degradation. The [presentation lab](Experiments/Presentation/README.md) can overlap reconstruction with drawable acquisition or request a fixed target time with steady, jittered and burst arrivals. All these switches are confined to offline binaries.
+
+The [offline audio experiment](Tests/LumaDeckTests/AudioTests.swift) simulates ten minutes at nominal clock and ±100 ppm with variable callback sizes and packet timing. Interpolation can compensate slow drift in this model. It cannot replace missing packets, and its audible quality has not been established. The live output does not resample to correct drift.
+
 ## Quality protocol
 
 Use the same source frames, transfer function, output size and display conditions. Match range, chroma siting and the reference-white scale before comparing crops. Blind the preset labels and randomize order. Include near-black ramps, highlight steps, HUD edges, fine fences, foliage, specular reflections, rapid pans and repeated motion. Note clipping, ringing, shimmering, ghosting and softness separately. Record rejected or ambiguous results as such. No private captures belong in Git.

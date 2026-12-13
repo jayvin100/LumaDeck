@@ -13,6 +13,7 @@ final class MediaHealth: @unchecked Sendable {
     private var lastPacket: Double?
     private var lastPicture: Double?
     private var packets = 0
+    private var totalVideoBytes = 0
     private var bytes = 0
     private var intervalStart: Double?
     private var lostFrames = 0, recoveredFrames = 0
@@ -23,10 +24,15 @@ final class MediaHealth: @unchecked Sendable {
         lock.withLock {
             lastPacket = now
             if intervalStart == nil { intervalStart = now }
+            totalVideoBytes += count
             bytes += count
             lostFrames += max(0, Int(lost))
             if recovered { recoveredFrames += 1 }
         }
+    }
+
+    func videoTotals() -> (bytes: Int, lost: Int, recovered: Int) {
+        lock.withLock { (totalVideoBytes, lostFrames, recoveredFrames) }
     }
 
     func videoSample(_ now: Double) -> (mbps: Double?, lost: Int, recovered: Int) {

@@ -74,16 +74,143 @@ final class AudioTests: XCTestCase {
         defer { ld_audio_destroy(ring) }
         let input = (0..<8192).map { Int16($0) }
         var output = Array(repeating: Int16(1), count: 480)
+        XCTAssertEqual(ld_audio_queued(ring), 0)
         XCTAssertEqual(ld_audio_push(ring, input, 8192), 8192)
+        XCTAssertEqual(ld_audio_queued(ring), 8192)
         XCTAssertEqual(ld_audio_push(ring, input, 1), 0)
         XCTAssertEqual(ld_audio_pull(ring, &output, 480), 0)
         XCTAssertTrue(output.allSatisfy { $0 == 0 })
         XCTAssertEqual(ld_audio_dropped(ring), 8193)
+        XCTAssertEqual(ld_audio_queued(ring), 0)
         XCTAssertEqual(ld_audio_push(ring, input, 2400), 2400)
         XCTAssertEqual(ld_audio_pull(ring, &output, 480), 480)
         XCTAssertEqual(output, Array(input[1440..<1920]))
         XCTAssertEqual(ld_audio_dropped(ring), 8193 + 1440)
         XCTAssertEqual(ld_audio_rendered(ring), 480)
+        XCTAssertEqual(ld_audio_queued(ring), 480)
+    }
+
+    func testVirtualClockDrift() throws {
+        // A ten-minute run at 100 ppm moves the clocks apart by 2,880 frames.
+        // Keep the uncorrected control so we know the trial reaches both limits.
+        let slow = try simulate(ppm: -100, slice: 256, correct: false)
+        let fast = try simulate(ppm: 100, slice: 256, correct: false)
+        XCTAssertGreaterThan(slow.gaps, 1)
+        XCTAssertGreaterThan(fast.dropped, 0)
+
+        // Jitter envelopes in input frames correspond to 0, ±0.5 and ±4 ms.
+        for (slice, jitter) in [(256, 0), (128, 24), (256, 24), (512, 24), (256, 192)] {
+            for ppm in [-100, 0, 100] {
+                let result = try simulate(ppm: ppm, slice: slice, correct: true, jitter: jitter)
+                let label = "\(slice) frames at \(ppm) ppm, jitter \(jitter)"
+                XCTAssertEqual(result.gaps, 0, label)
+                XCTAssertEqual(result.dropped, 0, label)
+                XCTAssertGreaterThan(result.minimum, 0, label)
+                XCTAssertLessThan(result.maximum, 1280, label)
+                XCTAssertLessThanOrEqual(result.adjustments, 600 * 20, label)
+                XCTAssertEqual(result.start, slice == 512 ? 1024 : 512, label)
+                if ppm == 0 {
+                    XCTAssertEqual(result.adjustments, 0, label)
+                } else {
+                    XCTAssertGreaterThan(result.net * ppm, 0, label)
+                }
+            }
+        }
+    }
+
+    func testStereoCorrectionPreservesChannelsAndEndpoints() {
+        let samples: [Int16] = [0, 0, 100, -100, 200, -200, 300, -300]
+        var shorter = [Int16](repeating: 0, count: 6)
+        var longer = [Int16](repeating: 0, count: 10)
+        interpolate(samples, frames: 4, into: &shorter)
+        interpolate(samples, frames: 4, into: &longer)
+        XCTAssertEqual(shorter, [0, 0, 150, -150, 300, -300])
+        XCTAssertEqual(longer, [0, 0, 75, -75, 150, -150, 225, -225, 300, -300])
+    }
+
+    private struct Trial {
+        var start: Int?
+        var minimum = Int.max, maximum = 0
+        var adjustments = 0, net = 0
+        var gaps: UInt64 = 0, dropped: UInt64 = 0
+    }
+
+    // Offline experiment only. Use the real 48 kHz ring and advance time in
+    // output frames. Displace each 10 ms packet from its nominal time using
+    // a deterministic sequence over the entire jitter range.
+    private func simulate(ppm: Int, slice: Int, correct: Bool, jitter: Int = 0) throws -> Trial {
+        let ring = try XCTUnwrap(ld_audio_create(48000, 2))
+        defer { ld_audio_destroy(ring) }
+        let packet = (0..<480).flatMap { [Int16($0), Int16(-$0)] }
+        var output = [Int16](repeating: 0, count: slice * 2)
+        var scratch = [Int16](repeating: 0, count: (slice + 1) * 2)
+        var packets = 0, due = 0
+        var sum = 0, slices = 0, direction = 0, sinceChange = 0
+        var result = Trial()
+        for tick in stride(from: 0, to: 600 * 48000, by: slice) {
+            while due * 1_000_000 <= tick * (1_000_000 + ppm) {
+                guard ld_audio_push(ring, packet, 480) == 480 else {
+                    XCTFail("Unexpected ring overrun")
+                    return result
+                }
+                packets += 1
+                due = packets * 480 + (packets * 23) % (2 * jitter + 1) - jitter
+            }
+
+            // At most one frame per 50 ms (417 ppm). Leave PCM untouched
+            // between corrections. Reset the estimate after any starvation.
+            let delta = correct && sinceChange >= 2400 ? direction : 0
+            let wanted = UInt32(slice + delta)
+            let read = delta == 0 ? ld_audio_pull(ring, &output, wanted)
+                                  : ld_audio_pull(ring, &scratch, wanted)
+            guard read == wanted else {
+                sum = 0
+                slices = 0
+                direction = 0
+                sinceChange = 0
+                continue
+            }
+            if delta != 0 {
+                interpolate(scratch, frames: Int(read), into: &output)
+                result.adjustments += 1
+                result.net += delta
+                sinceChange = 0
+            }
+            sinceChange += slice
+            let queued = Int(ld_audio_queued(ring))
+            if result.start == nil { result.start = tick }
+            result.minimum = min(result.minimum, queued)
+            result.maximum = max(result.maximum, queued)
+
+            // Average one second of post-pull depths. Allow 9.5–16.7 ms of
+            // queued audio. A 400-frame lower bound starved at ±4 ms jitter.
+            sum += queued
+            slices += 1
+            if slices * slice >= 48000 {
+                direction = sum < 456 * slices ? -1 : (sum > 800 * slices ? 1 : 0)
+                sum = 0
+                slices = 0
+            }
+        }
+        result.gaps = ld_audio_underruns(ring)
+        result.dropped = ld_audio_dropped(ring)
+        return result
+    }
+
+    // Spread the one-frame adjustment across a slice at the same phase for
+    // both channels. Audibility and high-frequency attenuation need evaluation.
+    private func interpolate(_ input: [Int16], frames: Int, into output: inout [Int16]) {
+        let span = output.count / 2 - 1
+        for i in 0...span {
+            let position = i * (frames - 1)
+            let a = position / span
+            let b = min(a + 1, frames - 1)
+            let fraction = position % span
+            for c in 0..<2 {
+                let x = Int(input[2 * a + c]), y = Int(input[2 * b + c])
+                output[2 * i + c] = Int16((x * (span - fraction) + y * fraction) / span)
+            }
+        }
     }
 
     func testInvalidFormatsAndRepeatedStopWithoutOpeningDevice() {
@@ -98,6 +225,7 @@ final class AudioTests: XCTestCase {
         sound.stop()
         sound.stop()
         XCTAssertEqual(sound.status, "stopped")
+        XCTAssertEqual(sound.queuedFrames, 0)
         XCTAssertEqual(sound.underruns, 0)
         XCTAssertEqual(sound.droppedFrames, 0)
     }

@@ -1,0 +1,188 @@
+import CryptoKit
+import Foundation
+import Metal
+
+/// Untimed comparison against Scene.metal's full-resolution, pre-downsample RGB.
+final class Truth {
+    private struct Pair: Decodable { let clip, rgb: String }
+    private let pair: Pair
+    // Replay submits all access units in order on one queue. RGB files are
+    // visited in order on the decoder queue. Read both only after its drain.
+    private var clipHash = SHA256()
+    private var rgbHash = SHA256()
+
+    func observe(_ compressed: UnsafeRawBufferPointer) {
+        clipHash.update(bufferPointer: compressed)
+    }
+
+    private static let width = 3024, height = 1701, block = 48
+    private static let groups = width / block * height
+    private let state: MTLComputePipelineState
+    private let sums: MTLBuffer
+    private var next = 0, pending: Int?
+    private var total = Score()
+    private var previousRMSE: Double?
+    private var changes = 0, changeSum = 0.0, largestChange = 0.0
+
+    init(device: MTLDevice) throws {
+        let path = URL(fileURLWithPath: ".build/reference/pair.json")
+        pair = try JSONDecoder().decode(Pair.self, from: Data(contentsOf: path))
+        let options = MTLCompileOptions()
+        options.mathMode = .safe
+        let library = try device.makeLibrary(source: """
+        #include <metal_stdlib>
+        using namespace metal;
+        constant uint width = \(Self.width), height = \(Self.height), block = \(Self.block);
+
+        float3 referenceRGB(device const ushort *rgb, uint pixel) {
+            uint k = 3 * pixel;
+            return float3(rgb[k], rgb[k + 1], rgb[k + 2]);
+        }
+
+        // As in Appearance, EDR 1.0 = 100 cd/m². Keep fractional PQ steps.
+        float3 pq(float3 rgb) {
+            float3 v = pow(max(rgb, 0.f) * 0.01f, 2610.f / 16384.f);
+            return 1023.f * pow((3424.f / 4096.f + 2413.f / 128.f * v) /
+                                (1.f + 2392.f / 128.f * v), 2523.f / 32.f);
+        }
+
+        kernel void score(texture2d<float, access::read> target [[texture(0)]],
+                          device const ushort *rgb [[buffer(0)]],
+                          device float4 *records [[buffer(1)]],
+                          uint group [[thread_position_in_grid]]) {
+            uint start = group * block, y = start / width;
+            float4 errors = 0, regions = 0, other = 0;
+            for (uint j = 0; j < block; ++j) {
+                uint i = start + j, x = i % width;
+                float3 actual = target.read(uint2(x, y + 131)).rgb;
+                float3 ref = referenceRGB(rgb, i);
+                if (!all(isfinite(actual)) || any(ref > 1023.f)) {
+                    errors.x = INFINITY;
+                    break;
+                }
+                float3 d = abs(pq(actual) - ref);
+                float squared = dot(d, d);
+                errors += float4(squared, d.r + d.g + d.b, float(any(d > 4.f)),
+                                 float(any(actual < 0.f)));
+
+                // Masks depend only on the source. Include both sides of a sharp edge.
+                bool edge = (x > 0 && any(abs(ref - referenceRGB(rgb, i - 1)) >= 32.f)) ||
+                            (x + 1 < width && any(abs(ref - referenceRGB(rgb, i + 1)) >= 32.f)) ||
+                            (y > 0 && any(abs(ref - referenceRGB(rgb, i - width)) >= 32.f)) ||
+                            (y + 1 < height && any(abs(ref - referenceRGB(rgb, i + width)) >= 32.f));
+                if (edge) regions.xy += float2(squared, 1);
+                if (any(ref >= 668.f)) regions.zw += float2(squared, 1);
+                // Fixed HUD panel in overlay(), in picture coordinates.
+                if (x >= 56 && x < 504 && y >= 58 && y < 172) other.xy += float2(squared, 1);
+                other.z = max(other.z, max(d.r, max(d.g, d.b)));
+                other.w += 1.f;
+            }
+            records[group * 3] = errors;
+            records[group * 3 + 1] = regions;
+            records[group * 3 + 2] = other;
+        }
+        """, options: options)
+        guard let kernel = library.makeFunction(name: "score"),
+              let results = device.makeBuffer(length: Self.groups * 3 * MemoryLayout<SIMD4<Float>>.stride,
+                                              options: .storageModeShared) else {
+            stop("Cannot allocate reference comparator")
+        }
+        sums = results
+        state = try device.makeComputePipelineState(function: kernel)
+    }
+
+    func encode(_ target: MTLTexture, index: Int, command: MTLCommandBuffer) throws {
+        guard index == next, index < 120, pending == nil else { stop("Unexpected truth frame \(index)") }
+        pending = index
+        guard index.isMultiple(of: 6) else { return }
+        guard target.width == Self.width, target.height == 1964, target.pixelFormat == .rgba16Float,
+              target.usage.contains(.shaderRead) else { stop("Invalid truth target") }
+        let path = String(format: ".build/reference/%03d.rgb", index)
+        // Packed little-endian UInt16 triplets on arm64. The command retains this
+        // frame's buffer only through GPU completion. No earlier image is needed.
+        guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+              bytes.count == Self.width * Self.height * 6 else { stop("Missing or malformed \(path)") }
+        guard let rgb = target.device.makeBuffer(length: bytes.count, options: .storageModeShared),
+              let test = command.makeComputeCommandEncoder() else { stop("No truth comparison encoder") }
+        rgbHash.update(data: bytes)
+        bytes.copyBytes(to: rgb.contents().assumingMemoryBound(to: UInt8.self), count: bytes.count)
+        test.setComputePipelineState(state)
+        test.setTexture(target, index: 0)
+        test.setBuffer(rgb, offset: 0, index: 0)
+        test.setBuffer(sums, offset: 0, index: 1)
+        test.dispatchThreads(MTLSize(width: Self.groups, height: 1, depth: 1),
+                             threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+        test.endEncoding()
+    }
+
+    func collect(index: Int) {
+        guard pending == index else { stop("Unmatched truth collection \(index)") }
+        pending = nil
+        next += 1
+        guard index.isMultiple(of: 6) else { return }
+        let records = sums.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+        var frame = Score()
+        for i in stride(from: 0, to: Self.groups * 3, by: 3) {
+            frame.add(SIMD4(records[i]), SIMD4(records[i + 1]), SIMD4(records[i + 2]))
+        }
+        guard frame.rmse.isFinite, frame.pixels == Double(Self.width * Self.height) else {
+            stop("Invalid RGB or incomplete truth comparison on frame \(index)")
+        }
+        total.add(frame.errors, frame.regions, frame.other)
+        // Compare frame-level errors 100 ms apart within each shot. Skip the
+        // day/night cut. This does not measure motion-compensated error or shimmer.
+        if let previousRMSE, index != 60 {
+            let change = abs(frame.rmse - previousRMSE)
+            changes += 1
+            changeSum += change
+            largestChange = max(largestChange, change)
+        }
+        previousRMSE = frame.rmse
+        frame.printScore("truth frame \(index)")
+    }
+
+    func report() {
+        guard next == 120, changes == 18 else { stop("Incomplete truth comparison") }
+        func hex(_ hash: SHA256) -> String {
+            hash.finalize().map { String(format: "%02x", $0) }.joined()
+        }
+        guard hex(clipHash) == pair.clip, hex(rgbHash) == pair.rgb else {
+            stop("Reference pair mismatch. Regenerate both with Experiments/Reference/run.sh")
+        }
+        total.printScore("truth aggregate", extra: ["frames": 20, "withinShotPairs": Double(changes),
+            "meanAbsRMSEChange": changeSum / Double(changes), "maxAbsRMSEChange": largestChange])
+    }
+
+    private struct Score {
+        // Pool channel sums and pixel counts before taking roots, including
+        // for masks whose areas change between frames.
+        var errors = SIMD4<Double>.zero, regions = SIMD4<Double>.zero, other = SIMD4<Double>.zero
+        var pixels: Double { other.w }
+        var rmse: Double { sqrt(errors.x / (3 * pixels)) }
+
+        mutating func add(_ e: SIMD4<Double>, _ r: SIMD4<Double>, _ o: SIMD4<Double>) {
+            errors += e
+            regions += r
+            other.x += o.x
+            other.y += o.y
+            other.z = max(other.z, o.z)
+            other.w += o.w
+        }
+
+        func printScore(_ label: String, extra: [String: Double] = [:]) {
+            let values: [String: Double?] = [
+                "pixels": pixels, "rmse": rmse, "mae": errors.y / (3 * pixels), "peak": other.z,
+                "fractionOver4": errors.z / pixels, "fractionNegative": errors.w / pixels,
+                "edgePixels": regions.y, "edgeRMSE": regions.y > 0 ? sqrt(regions.x / (3 * regions.y)) : nil,
+                "highlightPixels": regions.w, "highlightRMSE": regions.w > 0 ? sqrt(regions.z / (3 * regions.w)) : nil,
+                "hudPixels": other.y, "hudRMSE": sqrt(other.x / (3 * other.y))
+            ]
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            guard let data = try? encoder.encode(values.merging(extra) { _, rhs in rhs }) else {
+                stop("Cannot encode truth scores")
+            }
+            print(label, String(decoding: data, as: UTF8.self))
+        }
+    }
+}
