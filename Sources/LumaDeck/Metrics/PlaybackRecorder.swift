@@ -81,16 +81,17 @@ final class PlaybackRecorder {
         return state.saved > 0 ? "Playback statistics · \(state.saved) saved" : "Live playback statistics save automatically"
     }
 
-    func start(attempt: Attempt?) {
+    func start(attempt: Attempt?, launch: Telemetry.LaunchContext? = nil) {
         guard !active, finalPart == nil else { return }
-        let start = telemetry.openSection(clock: clock)
+        let start = telemetry.openSection(launch: launch, clock: clock)
         current = PlaybackTrial(now: start, live: true, first: .init(attempt))
         nextBoundary = start + Telemetry.trialDuration
     }
 
-    func tick(attempt: Attempt?, visible: Bool) {
+    func tick(attempt: Attempt?, visible: Bool, display: DisplaySample? = nil) {
         guard active else { return }
         let now = clock()
+        if let display { telemetry.sampleDisplay(display, at: now) }
         if let pending { drain(force: now - pending.until >= 3) }
         if let attempt { current?.sampleRate(now: now, bytes: attempt.health.videoTotals().bytes) }
         current?.sample(queued: attempt?.sound.queuedFrames ?? 0, visible: visible)

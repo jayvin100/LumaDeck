@@ -1,0 +1,112 @@
+--- a/lib/src/takion.c
++++ b/lib/src/takion.c
+@@ -2,0 +3 @@
++#include <chiaki/ld_timing.h>
+@@ -170,0 +172 @@
++    uint64_t queued_us;
+@@ -171,0 +174,2 @@
++
++_Thread_local LDReceiveClock ld_receive_clock;
+@@ -998,0 +1003 @@
++                ld_releasing(&ld_receive_clock, entry->packet.frame_index, entry->queued_us, now);
+@@ -1057,0 +1063,2 @@
++        ld_receive_clock.pending.expiries++;
++        ld_receive_clock.pending.skipped += (uint32_t)skipped;
+@@ -1101,0 +1109 @@
++    ld_receive_clock = (LDReceiveClock){0};
+@@ -1753,0 +1762,2 @@
++    entry->queued_us = chiaki_time_now_monotonic_us();
++    ld_arriving(&ld_receive_clock, packet.frame_index, entry->queued_us, packet.units_in_frame_fec == 0);
+--- a/lib/src/videoreceiver.c
++++ b/lib/src/videoreceiver.c
+@@ -2,0 +3 @@
++#include <chiaki/ld_timing.h>
+@@ -330 +331,3 @@
+-		bool cb_succ = video_receiver->session->video_sample_cb(frame, frame_size, video_receiver->frames_lost, recovered, video_receiver->session->video_sample_cb_user);
++		ld_delivering(&ld_receive_clock, video_receiver->frame_index_cur, chiaki_time_now_monotonic_us(),
++            flush_result == CHIAKI_FRAME_PROCESSOR_FLUSH_RESULT_FEC_SUCCESS);
++        bool cb_succ = video_receiver->session->video_sample_cb(frame, frame_size, video_receiver->frames_lost, recovered, video_receiver->session->video_sample_cb_user);
+--- a/lib/src/streamconnection.c
++++ b/lib/src/streamconnection.c
+@@ -3,0 +4 @@
++#include <chiaki/ld_timing.h>
+@@ -695,0 +697,10 @@
++        // Only retain the latest available fields until the next video delivery.
++        if(msg.has_connection_quality_payload) {
++            LDFrameObservation *p = &ld_receive_clock.pending;
++            p->has_target = q.has_target_bitrate;
++            p->target = q.has_target_bitrate ? q.target_bitrate : 0;
++            p->has_rtt = q.has_rtt && isfinite(q.rtt) && q.rtt >= 0 && q.rtt < 1e12;
++            p->rtt = p->has_rtt ? q.rtt : 0;
++            p->has_loss = q.has_loss;
++            p->loss = q.has_loss ? (double)q.loss : 0;
++        }
+--- /dev/null
++++ b/lib/include/chiaki/ld_timing.h
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
++// LumaDeck 2026-12-13. Passive observations on the Takion thread only.
++#pragma once
++#include <stdint.h>
++#include <stdbool.h>
++#include <math.h>
++
++typedef struct {
++    uint64_t first_us, max_queue_us;
++    uint16_t index;
++    bool no_parity;
++} LDFrameClock;
++
++typedef struct {
++    uint64_t queue_us, assembly_us;
++    uint32_t expiries, skipped, target;
++    double rtt, loss;
++    bool delivered, matched, repaired, no_parity, has_target, has_rtt, has_loss;
++} LDFrameObservation;
++
++typedef struct {
++    LDFrameClock frames[16];
++    LDFrameObservation pending;
++} LDReceiveClock;
++
++// Each connection has its own receive thread. No timestamps or frame
++// indices cross the callback. Header-only callbacks have no observation.
++extern _Thread_local LDReceiveClock ld_receive_clock;
++
++static inline void ld_arriving(LDReceiveClock *clock, uint16_t index, uint64_t now, bool no_parity)
++{
++    LDFrameClock *f = &clock->frames[index % 16];
++    if(!f->first_us || f->index != index || now - f->first_us > 1000000)
++        *f = (LDFrameClock){ .first_us = now, .index = index, .no_parity = no_parity };
++}
++
++static inline void ld_releasing(LDReceiveClock *clock, uint16_t index, uint64_t enqueue, uint64_t flush)
++{
++    LDFrameClock *f = &clock->frames[index % 16];
++    if(f->index == index && f->first_us && enqueue >= f->first_us && flush >= enqueue
++        && flush - enqueue > f->max_queue_us)
++        f->max_queue_us = flush - enqueue;
++}
++
++static inline void ld_delivering(LDReceiveClock *clock, uint16_t index, uint64_t now, bool repaired)
++{
++    LDFrameClock *f = &clock->frames[index % 16];
++    LDFrameObservation *p = &clock->pending;
++    p->delivered = true;
++    p->repaired = repaired;
++    if(f->index == index && f->first_us && now >= f->first_us && now - f->first_us <= 1000000) {
++        p->matched = true;
++        p->assembly_us = now - f->first_us;
++        p->queue_us = f->max_queue_us;
++        p->no_parity = f->no_parity;
++        *f = (LDFrameClock){0};
++    }
++}
++
++static inline LDFrameObservation ld_take_observation(LDReceiveClock *clock)
++{
++    if(!clock->pending.delivered) return (LDFrameObservation){0};
++    LDFrameObservation result = clock->pending;
++    clock->pending = (LDFrameObservation){0};
++    return result;
++}

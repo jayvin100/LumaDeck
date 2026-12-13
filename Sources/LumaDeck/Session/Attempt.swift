@@ -45,11 +45,11 @@ final class Attempt: @unchecked Sendable {
             default: owner.send(.lost("Remote Play ended or the console declined the session.", retry: false))
             }
         }
-        cb.video = { ptr, bytes, count, lost, recovered in
+        cb.video = { ptr, bytes, count, lost, recovered, timing in
             guard let bytes, count > 0 else { return false }
             let now = CACurrentMediaTime()
             let owner = Attempt.owner(ptr)
-            owner.health.video(now, bytes: count, lost: lost, recovered: recovered)
+            owner.health.video(now, bytes: count, lost: lost, recovered: recovered, timing: timing)
             var wait = 0.0
             let ok = owner.decoder.push(UnsafeRawBufferPointer(start: bytes, count: count), arrival: now,
                                         onAdmissionWait: { wait = $0 })

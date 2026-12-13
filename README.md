@@ -2,7 +2,7 @@
 
 A personal Apple Silicon PS5 Remote Play client for a local network. The 0.1 build pairs independently, decodes low-delay HEVC in VideoToolbox, scales luma in Metal, and outputs extended-range RGB to a native macOS window. The offline lab uses the same decoder and renderer as live play.
 
-**Status** · Build 11 is installed and tested offline. It keeps one full 16-channel renderer and adds corrected audio loss reporting, smoother recovery after an underrun, a dedicated controller queue and reuse of a waiting display buffer. It saves aggregate statistics throughout live play. The installed replay passed and the signature matched the release package. Normal launch with the new signing setup and sustained gameplay still need owner verification.
+**Status** · Build 12 is installed and verified offline. It keeps the single 16-channel renderer and halves the memory for its previous luma image. It improves audio recovery when the output device changes and records short, local timing summaries automatically. The next live check covers frame spacing, the delay after the GPU finishes, and the recurring launch prompt. No gameplay or credentials are saved by the recorder.
 
 Across two synthetic fullscreen visits with the app's regular settings, all 4,320 frames displayed and 88.5% arrived within 25 ms. [Paired rendering tests](BENCHMARKS.md#hq-and-native-render-cost) measured about half the offscreen render time of the original HQ + Advanced shader configuration. No measured claim yet for button-to-display latency, sustained power or perceived parity. See [the handoff](HANDOFF.md).
 

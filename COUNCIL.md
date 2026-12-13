@@ -150,3 +150,18 @@ Gemini 4 Neon reviewed `2288c23` at extra-high reasoning. Its diagnostic recomme
 The seven later [surface visits](BENCHMARKS.md#fullscreen-delivery) do order identically by off-grid interval count, interval RMS and missed deadlines. The first visit has zero off-grid intervals and misses every deadline. Two of the seven later interval p99 values were 25 ms, above the 20.875 ms bin seen at p95. These aggregates cannot identify a refresh mechanism. Test the [rate request](Experiments/Presentation/README.md#fullscreen-refresh-request) directly.
 
 The [selective runs](BENCHMARKS.md#selective-playback-and-matched-costs) show long tails on the mixed input. The 18.121 ms maximum is from the cooperative trial. The production maximum was 17.690 ms. Dense timings came from a separate idle window. No measurements of GPU frequency or live dirty-tile coverage establish clock scaling or a gameplay cost. Compare both policies in balanced, paced and unpaced visits before changing playback. The measured reduction in texture reads alone cannot separate memory cost, arithmetic and synchronization.
+
+## Build 12 review
+
+Four independent teams reviewed the same complete brief and frozen tree `a6d7fe76` at `4fc7a38`. Each lead reported two completed fresh reviewers. Extra-high effort was requested throughout. Some providers expose inherited settings only. Opus could not attest the effective effort. One earlier Neon run resumed after a quota interruption and was treated as supplemental evidence. The fresh Neon team counts once.
+
+All four located the largest observed change after GPU completion. The recurring 8.33 ms spacing grid is compatible with several presentation paths. None of the measurements proves a mode switch. The earlier offline anomaly weakens a network-only explanation. One console-side hitch does not account for a sustained local timing shift.
+
+| Team | Proposal checked | Decision |
+| --- | --- | --- |
+| Astra 6.3 | Match re-entry on the same renderer and check the audio cap, reversed minute-boundary callbacks and HDR reference | Reproduced the audio and accounting failures. Corrected the comparison metadata. Re-entry remains a lab task. |
+| Fable 5.2 | Track overlay and color state and distinguish long video arrivals from long presentations | Two-second aggregate measurements, window samples and tapped receiver durations. No inference of overlay causation. |
+| Google Neon | Shrink exact luma history, recover delayed audio routes and measure queue depth before resampling | Verified all code values and 360 full luma pictures. Fixed stale route data and retry exhaustion. No evidence of a consistent render speedup. |
+| Opus 5.5 | Keep baseline UI quiet, measure the post-GPU change and repeat reference scoring near the observed bitrate | Keep immediate presentation and existing manual controls. Use automatic recording for baseline. Added a 10M reference encode. |
+
+The direct callback tests outweighed recommendations to ship the large-pull cap unchanged. A recurring password prompt is unclassified. Time buckets and console prompt counts give clues without probing or migrating registration. No loss cap, rate change, early packet release, forced refresh, automatic fullscreen reset, alternative model or clock correction was enabled. See [evidence and limits](BENCHMARKS.md#build-12).

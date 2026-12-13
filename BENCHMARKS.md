@@ -604,3 +604,54 @@ Build 11's five-slice trim threshold at a 2,048-frame pull was 10,240 frames in 
 The [longer clock check](Experiments/Audio/clock.c) requires two consecutive eight-second means more than 192 frames from the starting mean in the same direction. It made zero unnecessary adjustments across all 126 matched-clock simulations. At ±100 ppm without forced stalls it recorded 30 underruns against 203 with the ring alone and 27 with the shorter learned policy. At ±200 ppm without stalls the counts were 942, 1,913 and 127 respectively. One longer-window case regressed against the unchanged control. Keep both corrections experimental.
 
 The focused follow-up passed 16 audio XCTest cases, 27 virtual audio histories, the extended clock comparison, presentation schedule and deadline checks and three synthetic playback-summary checks. No device route, console session or new release package was tested in this pass.
+
+## Build 12
+
+### Build 11 live baseline
+
+Two play periods in one launch produced 40 settled sections. The first two sections include 66 sampled hidden ticks and 230 audio underruns. The second period showed 74,197 of 74,274 pictures across all 21 sections, including the transition. It had 3 underruns near the start. The owner noticed console-side drops at one point without a matching timestamp. The table selects sustained stretches after inspection. Intervals and mean latencies are in ms.
+
+| Section range | Displayed / received | Within 25 ms | Arrival to presentation | GPU | GPU end to presentation | Off ideal 120 Hz grid | Spacing RMS vs 60 fps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3–19 | 59,276 / 59,321 | 42,971 | 22.4435 | 7.4518 | 10.7805 | 39,761 | 7.157 |
+| 22–40 | 67,034 / 67,074 | 1,390 | 32.8613 | 7.3817 | 21.4413 | 2 | 7.898 |
+
+All displayed frames in these stretches had matching GPU timestamps. The middle section of the transition, 21, averaged 14.46 ms after GPU completion. Its minute aggregate cannot locate an exact transition time. Presentation follows the system's reported timestamp. There is no direct evidence of physical refresh, composition mode or light output.
+
+In all 36 selected sections, a display interval over 25 ms was more common after an input gap over 25 ms than after a 12–21 ms interval. During sections 22–40 this happened on 3,174 of 10,005 long inputs and 1,659 of 25,493 regular inputs. Use consecutive source pairs. Only 2,639 of all 67,034 display intervals exceeded 26 ms. The strict 25 ms cutoff divides the three-period cluster. Arrival is measured after reordering and frame assembly. The new receiver counters are absent from these data.
+
+One of 535 audio gaps over 25 ms was at least half occupied by synchronous video handling. No padding, trims, underruns or rejected pushes in those last 19 sections. Over the 18 complete minutes, the linear trend in queue depth corresponds to +6.82 ppm at 48 kHz, R² 0.386. The two nine-minute halves differ in sign. This is weak evidence for persistent drift.
+
+### Full-quality playback
+
+The prior luma surface at 1920×1080 shrank from 8,294,400 to 4,147,200 bytes. Metal readback preserved all 65,536 R16 codes and all 256 R8 codes. The mixed, motion and reference clips each produced 120 bit-identical luma results against dense reconstruction. All 360 had both HDR10 metadata blocks.
+
+A serialized, offscreen, alternating-order check used the pipeline from the installed Build 11 source at `2288c23` and the candidate, with identical model and composition shaders. The idle gate reported CPU idle ≥91%, GPU ≤5%, nominal, AC and Low Power Mode off. Per clip the visit sequence was 11, 12, 12, 11. Each visit excluded its first 120 pictures and kept 360. Pooled nearest-rank timings below are in ms. The wait endpoint includes the host returning from the command-buffer wait.
+
+| Clip | Build | GPU mean | GPU p95 | GPU p99 | Arrival to wait p95 | Arrival to wait p99 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Mixed | 11 | 5.848 | 8.543 | 11.871 | 11.903 | 13.808 |
+| Mixed | 12 | 5.771 | 8.589 | 11.922 | 11.751 | 15.383 |
+| Motion | 11 | 9.064 | 9.391 | 9.474 | 14.328 | 16.960 |
+| Motion | 12 | 9.036 | 9.382 | 9.454 | 14.351 | 16.700 |
+
+No consistent speedup. The mixed wait tail worsened in this small sample. Neither arm measures display latency, energy, or gameplay. Retain the storage reduction for its exactness and footprint. The ≤4.75 ms target remains open.
+
+### HDR reference correction and bitrate sensitivity
+
+The [parity adapter](Experiments/Parity/HQ.c) previously used (0.680, 0.320) for mastering red. It now matches (35400, 14600) divided by 50000 in the fixture. Both reference input and output use this correction. No playback color change. An additional encode at 10M targeted the observed payload range. The two inputs shared the full 120-frame RGB digest. The lower-rate HEVC SHA-256 is `da45421aa0ab45a072dc403486b7a9c00e8409ac5e0b4ebf23e501d4ec84e850`. The scoring pass is untimed.
+
+| Mbps | Renderer | RGB RMSE | Edge | HUD | Highlights | Temporal RMSE | Max absolute frame RMSE change |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10.38 | Playback | 25.695 | 65.773 | 70.714 | 28.290 | 27.358 | 2.637 |
+| 10.38 | HQ + Advanced reference | 30.204 | 77.877 | 92.622 | 33.426 | 29.413 | 2.128 |
+| 41.58 | Playback | 22.302 | 59.576 | 69.895 | 16.091 | 22.527 | 1.189 |
+| 41.58 | HQ + Advanced reference | 28.203 | 75.344 | 94.262 | 19.738 | 26.028 | 1.553 |
+
+The native renderer had lower pooled RGB error on both encodes. It also had a worse worst-frame change at 10.38 Mbps. This one synthetic scene and 118 within-shot pairs per encode cannot establish subjective parity, real game quality, or the original client's complete output.
+
+### Audio and release checks
+
+The cap proposed in `4fc7a38` left only 480 frames after trimming a 7,680-frame backlog. A 4,096-frame pull followed by seven packets then starved, with 4,352 padded frames over two pulls. At a 7,200-frame slice the old ring could repeatedly reject data before reaching prefill. Build 12 keeps the speaker target and increases storage to allow two large pulls. A large trim retains up to three packets. Matched-clock tests exercise 180 grouped-packet phase cases and repeated 7,200-frame pulls. An isolated stop/restart showed the first 512 returned samples could all be from the old route. Synthetic tests cover clearing stale PCM, mono, stereo and a pending overrun. Hardware route switching remains open.
+
+The complete offline suite passed 111 XCTest cases. The additional six-hour virtual run fed 1,296,000 pictures plus a partial section. Five local summary checks passed. The package and signed installation each decoded 120 pictures, presented 118, replaced one, skipped one and reported zero failures or rejections. The final dependency notice was included and the signed binary, resources and installed replay rechecked. The console was not contacted. No Build 12 live evidence yet.

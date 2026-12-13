@@ -1,5 +1,35 @@
 import Foundation
 
+// Observations of our window only. A missing tick is not evidence of
+// uninterrupted fullscreen or a particular macOS presentation mode.
+struct DisplaySample {
+    let visible, fullscreen, active, key, transitioning, overlay, badge, lowPower, hdr: Bool
+    let headroom: Double?
+}
+
+struct DisplaySamples: Encodable {
+    var ticks = 0, visible = 0, fullscreen = 0, active = 0, key = 0, transitioning = 0
+    var overlay = 0, badge = 0, lowPower = 0, hdr = 0
+    var minHeadroom, maxHeadroom: Double?
+
+    mutating func add(_ sample: DisplaySample) {
+        ticks += 1
+        if sample.visible { visible += 1 }
+        if sample.fullscreen { fullscreen += 1 }
+        if sample.active { active += 1 }
+        if sample.key { key += 1 }
+        if sample.transitioning { transitioning += 1 }
+        if sample.overlay { overlay += 1 }
+        if sample.badge { badge += 1 }
+        if sample.lowPower { lowPower += 1 }
+        if sample.hdr { hdr += 1 }
+        if let h = sample.headroom, h > 0, h.isFinite {
+            minHeadroom = min(minHeadroom ?? h, h)
+            maxHeadroom = max(maxHeadroom ?? h, h)
+        }
+    }
+}
+
 /// Lifetime moments and a fixed-size histogram. Quantiles are upper bin edges,
 /// in ms. Omit quantiles in the overflow bin rather than inventing a time.
 struct Timing {

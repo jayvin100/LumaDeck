@@ -61,3 +61,9 @@ Maintain one in-flight GPU slot. Transfer an already acquired drawable once to t
 Keep presentation on arrival without a display link. An explicit 120 Hz request [increased missed deadlines](BENCHMARKS.md#fullscreen-refresh-request) on both clips. The reported display mode does not guarantee fixed refresh. Keep the new request in the standalone lab.
 
 Bound the audio backlog threshold by the ring size while protecting prefill. This keeps a large output pull from disabling catch-up before a rejected burst. Preserve the existing overrun flush for an actual discontinuity. Requiring longer evidence for clock correction eliminated false adjustments in the simulated matched-clock runs but allowed more starvation with large drift. Keep correction out of playback.
+
+## Build 12 · preserve presentation behavior while measuring its delay
+
+Keep one full-width reconstruction path. Store previous luma codes in 16 bits, independently verified for both normalized input formats. Prefer actual presentation reports and bounded two-second summaries with observed window state. Join the interval across minutes only when the previous section drains. The 25 ms response deadline and frame spacing are separate measurements.
+
+Avoid automatic interventions from a single unclassified timing change. A later offline comparison should retain the same layer through repeated fullscreen entry, test UI disturbances separately and measure recovery. Hold changes to packet release until observed waits distinguish buffered video from upstream arrival gaps. Audio recovery protects grouped-packet headroom on large pulls and discards obsolete output on a route restart. The nominal Mac speaker threshold stays unchanged.

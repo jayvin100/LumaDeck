@@ -10,6 +10,8 @@ On 2026-12-13 LumaDeck changed one cancellation branch in its private build copy
 
 The [transport patch](Scripts/transport-feedback.patch) of 2026-12-13 changes `lib/src/audioreceiver.c`, `lib/src/packetstats.c` and `lib/include/chiaki/packetstats.h` to count unique audio datagrams under the congestion reporter’s lock. It also changes `lib/src/takion.c` and adds `lib/src/takion_rcvbuf.h` for a best-effort larger local macOS receive queue. The advertised receive window stays the same.
 
+The [receive timing patch](Scripts/receive-timing.patch) of 2026-12-13 adds a private header and instruments the isolated copies of `lib/src/takion.c`, `streamconnection.c` and `videoreceiver.c`. It measures time in the receive queue, time to assemble a delivered picture, recovery outcomes and available connection quality fields. It does not change packet ordering, recovery or congestion policy.
+
 The parent commit selects these submodules. Exact Git objects take precedence over release labels.
 
 | Dependency | Source revision | Authors and terms |

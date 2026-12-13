@@ -6,7 +6,9 @@
 #include <string.h>
 
 _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "Audio counters must be lock free");
-enum { capacity = 8192 };
+// Accommodate two large pulls while waiting for prefill. The ordinary
+// playback and trim targets below are independent of this storage bound.
+enum { capacity = 16384, backlog = 8192 };
 
 struct LDAudio {
     uint32_t rate, channels;
@@ -73,11 +75,11 @@ uint32_t ld_audio_pull(LDAudio *s, int16_t *output, uint32_t frames)
     // starvation allow one more packet of variation until the route resets.
     const uint32_t window = frames > packet ? frames : packet;
     const uint64_t normal = 4ull * window + frames + (s->recovering ? packet : 0);
-    // Large output slices can put the normal trim point beyond the ring.
-    // Reserve space for a packet pair where possible, without trimming
-    // below the current pull plus its startup reserve.
-    const uint32_t limit = capacity - 2 * packet;
-    const uint32_t ceiling = prefill > limit ? prefill : limit;
+    // A large pull followed by grouped packets may need up to three
+    // packets in reserve. Do not change the startup or speaker targets.
+    const uint32_t limit = backlog - 2 * packet;
+    const uint32_t reserve = prefill > capacity - 2 * packet ? capacity : prefill + 2 * packet;
+    const uint32_t ceiling = reserve > limit ? reserve : limit;
     const uint32_t high = normal > ceiling ? ceiling : (uint32_t)normal;
     uint32_t skip = 0;
     if (rejected != s->lastOverrun) {
@@ -85,7 +87,7 @@ uint32_t ld_audio_pull(LDAudio *s, int16_t *output, uint32_t frames)
         s->lastOverrun = rejected;
         s->primed = false;
     } else if (available >= high) {
-        skip = available - prefill;
+        skip = available - (normal > ceiling ? reserve : prefill);
     }
     if (skip) {
         r += skip;
@@ -304,6 +306,18 @@ void ld_audio_stop(LDAudio *s)
     s->primed = false;
     s->recovering = false;
     s->refill = 0;
+}
+
+void ld_audio_discard_stopped(LDAudio *s)
+{
+    if (s->unit) return;
+    // Only the control queue owns the reader while the unit is stopped.
+    // A concurrent write published after this snapshot stays available.
+    s->lastOverrun = atomic_load_explicit(&s->overruns, memory_order_acquire);
+    const uint64_t r = atomic_load_explicit(&s->read, memory_order_relaxed);
+    const uint64_t w = atomic_load_explicit(&s->written, memory_order_acquire);
+    atomic_store_explicit(&s->read, w, memory_order_release);
+    atomic_fetch_add_explicit(&s->trimmed, w - r, memory_order_relaxed);
 }
 
 void ld_audio_destroy(LDAudio *s)

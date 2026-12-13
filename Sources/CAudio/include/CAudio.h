@@ -39,5 +39,7 @@ uint64_t ld_audio_rendered(const LDAudio *stream);
 // Serialized control queue only. Starting is optional for offline use.
 int32_t ld_audio_start(LDAudio *stream);
 void ld_audio_stop(LDAudio *stream);
+// Discard the previous output route's backlog after stop, before restart.
+void ld_audio_discard_stopped(LDAudio *stream);
 
 #endif

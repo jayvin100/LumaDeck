@@ -112,7 +112,7 @@ final class AudioTests: XCTestCase {
     func testPostPullDepthIncludesPrefillAndExcludesTrimsAndRejectedPushes() throws {
         let ring = try XCTUnwrap(ld_audio_create(48000, 1))
         defer { ld_audio_destroy(ring) }
-        let input = [Int16](repeating: 9, count: 8192)
+        let input = [Int16](repeating: 9, count: 16384)
         var output = [Int16](repeating: 0, count: 512)
         XCTAssertEqual(ld_audio_push(ring, input, 480), 480)
         XCTAssertEqual(ld_audio_pull(ring, &output, 512), 0)
@@ -121,12 +121,12 @@ final class AudioTests: XCTestCase {
         XCTAssertEqual(ld_audio_pull(ring, &output, 512), 512)
         XCTAssertEqual(ld_audio_trimmed(ring), 2880 - 992)
         XCTAssertEqual(ld_audio_depth_sum(ring), 960)
-        XCTAssertEqual(ld_audio_push(ring, input, 8192), 0)
+        XCTAssertEqual(ld_audio_push(ring, input, 16384), 0)
         XCTAssertEqual(ld_audio_pull(ring, &output, 512), 0)
         XCTAssertEqual(ld_audio_pulls(ring), 3)
         XCTAssertEqual(ld_audio_depth_sum(ring), 960)
         XCTAssertEqual(ld_audio_accepted(ring), 2880)
-        XCTAssertEqual(ld_audio_rejected(ring), 8192)
+        XCTAssertEqual(ld_audio_rejected(ring), 16384)
     }
 
     func testLongProducerStallsResumeWithoutAnEndlessTrimLoop() throws {
@@ -262,7 +262,7 @@ final class AudioTests: XCTestCase {
 
     func testLargePullTrimsBeforeNextPacketBurst() throws {
         // A large output slice can make the usual five-slice threshold
-        // unreachable. Leave a packet in reserve and play the newest window.
+        // unreachable. Preserve enough audio for a grouped packet arrival.
         for slice: UInt32 in [2048, 4096] {
             let ring = try XCTUnwrap(ld_audio_create(48000, 1))
             defer { ld_audio_destroy(ring) }
@@ -270,16 +270,73 @@ final class AudioTests: XCTestCase {
             var output = [Int16](repeating: -1, count: Int(slice))
             XCTAssertEqual(ld_audio_push(ring, input, 7680), 7680)
             XCTAssertEqual(ld_audio_pull(ring, &output, slice), slice)
-            let start = 7680 - 480 - Int(slice)
-            XCTAssertTrue(output.elementsEqual(input[start..<7200]))
+            let start = 7680 - 1440 - Int(slice)
+            XCTAssertTrue(output.elementsEqual(input[start..<6240]))
             XCTAssertEqual(ld_audio_trimmed(ring), UInt64(start))
-            XCTAssertEqual(ld_audio_queued(ring), 480)
+            XCTAssertEqual(ld_audio_queued(ring), 1440)
             // One callback's worth of packets plus a short burst.
             let burst: UInt32 = slice == 2048 ? 2880 : 5280
             XCTAssertEqual(ld_audio_push(ring, input, burst), burst)
             XCTAssertEqual(ld_audio_pull(ring, &output, slice), slice)
             XCTAssertEqual(ld_audio_rejected(ring), 0)
             XCTAssertEqual(ld_audio_padding(ring), 0)
+        }
+    }
+
+    func testLargePullAfterTrimCoversGroupedPacketsAtEveryPhase() throws {
+        let input = [Int16](repeating: 1, count: 7680)
+        var output = [Int16](repeating: 0, count: 4096)
+        for slice in [2048, 4096] {
+            for group in 1...3 {
+                for phase in stride(from: 1, through: 480 * group, by: 32) {
+                    let ring = try XCTUnwrap(ld_audio_create(48000, 1))
+                    defer { ld_audio_destroy(ring) }
+                    XCTAssertEqual(ld_audio_push(ring, input, 7680), 7680)
+                    var next = phase
+                    for time in stride(from: 0, to: 48000 * 12, by: slice) {
+                        while next <= time {
+                            for _ in 0..<group { ld_audio_push(ring, input, 480) }
+                            next += 480 * group
+                        }
+                        ld_audio_pull(ring, &output, UInt32(slice))
+                    }
+                    XCTAssertEqual(ld_audio_rejected(ring), 0)
+                    XCTAssertEqual(ld_audio_padding(ring), 0)
+                }
+            }
+        }
+    }
+
+    func testVeryLargePullCanPrimeWithoutRepeatedOverflow() throws {
+        let ring = try XCTUnwrap(ld_audio_create(48000, 1))
+        defer { ld_audio_destroy(ring) }
+        let packet = [Int16](repeating: 3, count: 480)
+        var output = [Int16](repeating: 0, count: 7200)
+        for i in 0..<10 {
+            for _ in 0..<15 { XCTAssertEqual(ld_audio_push(ring, packet, 480), 480) }
+            XCTAssertEqual(ld_audio_pull(ring, &output, 7200), i == 0 ? 0 : 7200)
+        }
+        XCTAssertEqual(ld_audio_rejected(ring), 0)
+        XCTAssertEqual(ld_audio_underruns(ring), 0)
+    }
+
+    func testRouteRestartDiscardsOnlyOldSamplesAndPendingOverflow() throws {
+        for channels: UInt32 in [1, 2] {
+            for count: UInt32 in [1440, 16384] {
+                let ring = try XCTUnwrap(ld_audio_create(48000, channels))
+                defer { ld_audio_destroy(ring) }
+                let old = [Int16](repeating: 1, count: Int(count * channels))
+                let fresh = [Int16](repeating: 2, count: Int(1440 * channels))
+                var output = [Int16](repeating: 0, count: Int(512 * channels))
+                XCTAssertEqual(ld_audio_push(ring, old, count), count)
+                if count == 16384 { XCTAssertEqual(ld_audio_push(ring, old, 480), 0) }
+                ld_audio_stop(ring)
+                ld_audio_discard_stopped(ring)
+                XCTAssertEqual(ld_audio_trimmed(ring), UInt64(count))
+                XCTAssertEqual(ld_audio_push(ring, fresh, 1440), 1440)
+                XCTAssertEqual(ld_audio_pull(ring, &output, 512), 512)
+                XCTAssertTrue(output.allSatisfy { $0 == 2 })
+            }
         }
     }
 
@@ -299,21 +356,21 @@ final class AudioTests: XCTestCase {
     func testOverrunFlushAndCatchUp() throws {
         let ring = try XCTUnwrap(ld_audio_create(48000, 1))
         defer { ld_audio_destroy(ring) }
-        let input = (0..<8192).map { Int16($0) }
+        let input = (0..<16384).map { Int16($0) }
         var output = Array(repeating: Int16(1), count: 480)
         XCTAssertEqual(ld_audio_queued(ring), 0)
-        XCTAssertEqual(ld_audio_push(ring, input, 8192), 8192)
-        XCTAssertEqual(ld_audio_queued(ring), 8192)
+        XCTAssertEqual(ld_audio_push(ring, input, 16384), 16384)
+        XCTAssertEqual(ld_audio_queued(ring), 16384)
         XCTAssertEqual(ld_audio_push(ring, input, 1), 0)
         XCTAssertEqual(ld_audio_pull(ring, &output, 480), 0)
         XCTAssertTrue(output.allSatisfy { $0 == 0 })
-        XCTAssertEqual(ld_audio_dropped(ring), 8193)
+        XCTAssertEqual(ld_audio_dropped(ring), 16385)
         XCTAssertEqual(ld_audio_rejected(ring), 1)
         XCTAssertEqual(ld_audio_queued(ring), 0)
         XCTAssertEqual(ld_audio_push(ring, input, 2400), 2400)
         XCTAssertEqual(ld_audio_pull(ring, &output, 480), 480)
         XCTAssertEqual(output, Array(input[1440..<1920]))
-        XCTAssertEqual(ld_audio_dropped(ring), 8193 + 1440)
+        XCTAssertEqual(ld_audio_dropped(ring), 16385 + 1440)
         XCTAssertEqual(ld_audio_rendered(ring), 480)
         XCTAssertEqual(ld_audio_queued(ring), 480)
     }

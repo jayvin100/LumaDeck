@@ -62,6 +62,15 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     }
     private var videoVisible: Bool { home.isHidden }
 
+    var displaySample: DisplaySample {
+        DisplaySample(visible: expectsPresentation, fullscreen: window.styleMask.contains(.fullScreen),
+                      active: NSApp.isActive, key: window.isKeyWindow, transitioning: transitioning,
+                      overlay: !overlay.isHidden, badge: !badge.isHidden,
+                      lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                      hdr: layer.wantsExtendedDynamicRangeContent,
+                      headroom: window.screen.map { Double($0.maximumExtendedDynamicRangeColorComponentValue) })
+    }
+
     override init() {
         let frame = NSRect(x: 0, y: 0, width: 960, height: 540)
         window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],

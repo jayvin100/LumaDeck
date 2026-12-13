@@ -142,7 +142,7 @@ final class SoundOutput: @unchecked Sendable {
             let callback: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
                 guard let self, !self.closed else { return }
                 ld_audio_stop(self.ring)
-                self.start()
+                self.start(reopening: true)
             }
             if AudioObjectAddPropertyListenerBlock(system, &route, queue, callback) == noErr {
                 listener = callback
@@ -150,22 +150,22 @@ final class SoundOutput: @unchecked Sendable {
             start()
         }
 
-        private func start(attempt: Int = 0) {
+        private func start(attempt: Int = 0, reopening: Bool = false) {
             guard !closed else { return }
             if attempt == 0 { startGeneration &+= 1 }
             let generation = startGeneration
+            if reopening { ld_audio_discard_stopped(ring) }
             let status = ld_audio_start(ring)
             state.withLock {
-                phase = status == noErr ? "running" : (attempt < 3 ? "retrying" : "unavailable")
+                phase = status == noErr ? "running" : "retrying"
             }
             guard status != noErr else { return }
-            guard attempt < 3 else {
-                NSLog("Audio output unavailable (Core Audio status %d)", status)
-                return
-            }
-            queue.asyncAfter(deadline: .now() + .milliseconds(200 << attempt)) { [weak self] in
-                guard let self, self.startGeneration == generation else { return }
-                self.start(attempt: attempt + 1)
+            // A device can take several seconds to become available and
+            // need not generate a second default-output notification.
+            let delay = 200 << min(attempt, 5)
+            queue.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self] in
+                guard let self, !self.closed, self.startGeneration == generation else { return }
+                self.start(attempt: min(attempt + 1, 5), reopening: true)
             }
         }
 

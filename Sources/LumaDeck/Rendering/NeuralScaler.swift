@@ -55,7 +55,7 @@ final class NeuralScaler {
         init(_ source: MTLTexture) throws {
             let nx = (source.width + 15) / 16, ny = (source.height + 7) / 8
             let flags = nx * ny * MemoryLayout<UInt32>.stride
-            let bytes = source.width * source.height * MemoryLayout<Float>.stride
+            let bytes = source.width * source.height * MemoryLayout<UInt16>.stride
             guard let previous = source.device.makeBuffer(length: bytes, options: .storageModePrivate),
                   let dirty = source.device.makeBuffer(length: flags, options: .storageModePrivate),
                   let work = source.device.makeBuffer(length: flags, options: .storageModePrivate)
@@ -90,6 +90,7 @@ final class NeuralScaler {
     #if DEBUG
     // Exposed only in debug builds for an independent mask readback.
     var workMaskForTesting: MTLBuffer? { masks?.work }
+    var previousLumaForTesting: MTLBuffer? { masks?.previous }
     #endif
 
     init(device: MTLDevice, channels: Int, selective: Bool = false, resourcePrefix: String = "FSRCNNX") throws {

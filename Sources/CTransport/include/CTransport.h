@@ -13,10 +13,17 @@ typedef struct {
 } LDInput;
 typedef struct { uint8_t mode, parameters[10]; } LDTrigger;
 typedef struct { LDTrigger left, right; } LDTriggerEffects;
+// Durations and optional measurements only. No packet or frame identifiers.
+typedef struct {
+    uint64_t queueUS, assemblyUS;
+    uint32_t expiries, skipped, target;
+    double rtt, loss;
+    bool delivered, matched, repaired, noParity, hasTarget, hasRTT, hasLoss;
+} LDVideoTiming;
 typedef struct {
     void *context;
     void (*event)(void *, int status); // 1 connected, 2 quit/retryable, 3 quit/fatal, 4 login PIN required, 5 restricted display, 6 display resumed
-    bool (*video)(void *, const uint8_t *, size_t, int32_t lost, bool recovered);
+    bool (*video)(void *, const uint8_t *, size_t, int32_t lost, bool recovered, LDVideoTiming);
     void (*videoFECFailure)(void *);
     void (*audioFormat)(void *, uint32_t rate, uint32_t channels);
     void (*audio)(void *, const int16_t *, size_t frames);

@@ -72,7 +72,7 @@ static bool render(void)
     struct pl_color_space color = pl_color_space_hdr10;
     // Both ends use identical mastering metadata, no panel-specific tone mapping.
     color.hdr = (struct pl_hdr_metadata){
-        .prim = { .red = {0.68f,0.32f}, .green = {0.17f,0.797f},
+        .prim = { .red = {0.708f,0.292f}, .green = {0.17f,0.797f},
                   .blue = {0.131f,0.046f}, .white = {0.3127f,0.329f} },
         .min_luma = 0.0001f, .max_luma = 1000, .max_cll = 1000, .max_fall = 400
     };

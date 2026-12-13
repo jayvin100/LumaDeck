@@ -1,10 +1,11 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Compare normalized input at full precision, before the model's half conversion.
+// Recover each normalized code before the model's half conversion. R16
+// maps to its original code and R8 maps to code * 257 without collisions.
 // Every group is 16x8, including padded edges. No CPU readback or hash collisions.
 kernel void compareLuma(texture2d<float, access::read> src [[texture(0)]],
-                        device float *previous [[buffer(0)]],
+                        device ushort *previous [[buffer(0)]],
                         device uint *dirty [[buffer(1)]],
                         constant uint4 &grid [[buffer(2)]],
                         uint2 xy [[thread_position_in_grid]],
@@ -16,7 +17,7 @@ kernel void compareLuma(texture2d<float, access::read> src [[texture(0)]],
     bool different = grid.z != 0;
     if (xy.x < src.get_width() && xy.y < src.get_height()) {
         uint i = xy.y * src.get_width() + xy.x;
-        float y = src.read(xy).r;
+        ushort y = ushort(rint(src.read(xy).r * 65535.0f));
         different = different || y != previous[i];
         previous[i] = y;
     }

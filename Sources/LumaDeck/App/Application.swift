@@ -49,6 +49,7 @@ final class Application: NSObject, NSApplicationDelegate {
     private var offline = false
     private var activity: NSObjectProtocol?
     private var loginTicket = 0
+    private var launchContext = Telemetry.LaunchContext()
     private lazy var controller = Gamepad(status: { [weak self] in self?.shell.setController($0) })
     private lazy var measure: Measure = { [telemetry] event, sequence, arrival, generation in
         telemetry.record(event, sequence: sequence, arrival: arrival, generation: generation)
@@ -202,9 +203,12 @@ final class Application: NSObject, NSApplicationDelegate {
         let token = operation
         home("Checking local pairing…")
         work.async { [weak self] in
+            let beforeRead = CACurrentMediaTime()
             let result = Result { try Pairing.load() }
+            let elapsed = CACurrentMediaTime() - beforeRead
             DispatchQueue.main.async {
                 guard let self, self.operation == token else { return }
+                self.launchContext.recordRead(seconds: elapsed)
                 self.locked = false
                 switch result {
                 case .success(let value):
@@ -360,6 +364,7 @@ final class Application: NSObject, NSApplicationDelegate {
             }
             reconcileVideo()
         case .pin:
+            launchContext.pinRequests += 1
             if validation { Self.note("Console requires local PIN entry.") }
             loginTicket += 1
             let ticket = loginTicket
@@ -468,7 +473,7 @@ final class Application: NSObject, NSApplicationDelegate {
     private func startRecording() {
         guard !offline, !validation, !terminating, !restricted, machine.isConnected,
               let attempt, replay == nil else { return }
-        recorder.start(attempt: attempt)
+        recorder.start(attempt: attempt, launch: launchContext)
         shell.recordingStatus(recorder.menuTitle)
     }
 
@@ -532,7 +537,10 @@ final class Application: NSObject, NSApplicationDelegate {
     }
 
     private func tick() {
-        if recorder.active { recorder.tick(attempt: attempt, visible: shell.expectsPresentation) }
+        if recorder.active {
+            let display = shell.displaySample
+            recorder.tick(attempt: attempt, visible: display.visible, display: display)
+        }
         if !offline && !validation { shell.recordingStatus(recorder.menuTitle) }
         guard attempt != nil || replay != nil else { return }
         let now = CACurrentMediaTime()

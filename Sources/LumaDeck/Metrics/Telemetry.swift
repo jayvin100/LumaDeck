@@ -20,6 +20,25 @@ final class Telemetry: @unchecked Sendable {
         }
     }
 
+    // Automatic recording only. Two seconds per bin, followed by a tail
+    // for a delayed main-thread tick. No per-frame data leaves the process.
+    struct Slice: Encodable {
+        var presented = 0, matched = 0, within25ms = 0
+        var postGPUSumMS = 0.0, matchedLatencySumMS = 0.0
+        var regularInputs = 0, over26msAfterRegularInput = 0
+        var grid = Grid120Hz()
+        var display = DisplaySamples()
+    }
+
+    struct LaunchContext: Encodable {
+        var pairingRead: String?
+        var pinRequests = 0
+
+        mutating func recordRead(seconds: Double) {
+            pairingRead = seconds < 0.05 ? "under50ms" : seconds < 0.5 ? "50to500ms" : "over500ms"
+        }
+    }
+
     private struct Summary: Encodable {
         let version = 2
         let generation: UInt64
@@ -41,7 +60,15 @@ final class Telemetry: @unchecked Sendable {
         var waits = Timing(), replacementWaits = Timing(), postGPU = Timing()
         var displayGrid120Hz = Grid120Hz(), postGPUGrid120Hz = Grid120Hz()
 
-        mutating func record(_ event: FrameEvent, sequence: UInt64) {
+        var slices: [Slice]?
+        var launch: LaunchContext?
+
+        static func index(_ elapsed: Double) -> Int {
+            guard elapsed >= 0, elapsed < Telemetry.trialDuration else { return 30 }
+            return Int(elapsed / 2)
+        }
+
+        mutating func record(_ event: FrameEvent, sequence: UInt64, arrival: Double, start: Double) {
             let i = Int(sequence % UInt64(slots.count))
             switch event {
             case .replacedAfterWait(let wait):
@@ -63,6 +90,12 @@ final class Telemetry: @unchecked Sendable {
                 let ms = (slots[i].display - slots[i].gpuEnd) * 1_000
                 postGPU.add(ms)
                 postGPUGrid120Hz.add(ms)
+                if slices != nil, ms > 0, ms < 86_400_000, slots[i].gpuEnd >= arrival {
+                    let j = Self.index(arrival - start)
+                    slices?[j].matched += 1
+                    slices?[j].postGPUSumMS += ms
+                    slices?[j].matchedLatencySumMS += (slots[i].display - arrival) * 1_000
+                }
                 slots[i] = Slot()
             }
         }
@@ -77,6 +110,9 @@ final class Telemetry: @unchecked Sendable {
         var gpu = Timing(), latency = Timing(), cadence = Timing()
         var lastPresented = 0.0, lastArrival = 0.0
         var lastSource: UInt64?
+        // The previous section can still receive presentations. Delay just
+        // the boundary interval, never the new picture's timing or counts.
+        private var first: (source: UInt64, arrival: Double, time: Double)?
         var priorInput = 0.0, inputIntervals = Timing(), decodeDelay = Timing()
 
         init(generation: UInt64, quality: Quality, now: Double) {
@@ -85,9 +121,55 @@ final class Telemetry: @unchecked Sendable {
             start = now
         }
 
+        mutating func joinBoundary(after previous: Session) {
+            if let first {
+                guard first.time > previous.lastPresented else {
+                    counts.outOfOrderPresentation += 1
+                    return
+                }
+                recordInterval(from: previous.lastSource, arrival: previous.lastArrival,
+                               time: previous.lastPresented, to: first.source,
+                               arrival: first.arrival, time: first.time)
+            } else {
+                // No new picture yet. The next presentation uses this anchor.
+                lastSource = previous.lastSource
+                lastArrival = previous.lastArrival
+                lastPresented = previous.lastPresented
+            }
+        }
+
+        private mutating func recordInterval(from lastSource: UInt64?, arrival lastArrival: Double,
+                                             time lastPresented: Double, to sequence: UInt64,
+                                             arrival: Double, time: Double) {
+            if lastPresented > 0 {
+                let interval = time - lastPresented
+                cadence.add(interval * 1_000)
+                stages?.displayGrid120Hz.add(interval * 1_000)
+                stages?.slices?[Stages.index(arrival - start)].grid.add(interval * 1_000)
+                if interval > 0.025 { counts.gapsOver25ms += 1 }
+                let input = arrival - lastArrival
+                if let lastSource, sequence > lastSource, sequence - lastSource == 1,
+                   input > 0, lastArrival > 0, arrival <= time, lastArrival <= lastPresented {
+                    counts.adjacentPairs += 1
+                    if input > 0.025 { counts.adjacentInputGaps += 1 }
+                    if interval > 0.025 {
+                        counts.adjacentDisplayGaps += 1
+                        if input > 0.025 { counts.adjacentBothGaps += 1 }
+                    }
+                    if (0.012...0.021).contains(input) {
+                        counts.regularInputPairs += 1
+                        let j = Stages.index(arrival - start)
+                        stages?.slices?[j].regularInputs += 1
+                        if interval > 0.026 { stages?.slices?[j].over26msAfterRegularInput += 1 }
+                        if interval > 0.025 { counts.displayGapsWithRegularInput += 1 }
+                    }
+                }
+            }
+        }
+
         mutating func observe(_ event: FrameEvent, sequence: UInt64, arrival: Double) {
             if stages != nil {
-                stages?.record(event, sequence: sequence)
+                stages?.record(event, sequence: sequence, arrival: arrival, start: start)
                 if case .decoded = event { decodeDelay.add((CACurrentMediaTime() - arrival) * 1000) }
             }
             switch event {
@@ -130,6 +212,9 @@ final class Telemetry: @unchecked Sendable {
                 if arrival > 0, time >= arrival {
                     let delay = time - arrival
                     latency.add(delay * 1_000)
+                    let j = Stages.index(arrival - start)
+                    stages?.slices?[j].presented += 1
+                    if delay <= 0.025 { stages?.slices?[j].within25ms += 1 }
                     if delay <= 1.0 / 60 { counts.withinOnePeriod += 1 }
                     if delay <= 0.025 { counts.within25ms += 1 }
                     if delay <= 2.0 / 60 { counts.withinTwoPeriods += 1 }
@@ -139,26 +224,11 @@ final class Telemetry: @unchecked Sendable {
                     lastSource = nil
                     return
                 }
-                if lastPresented > 0 {
-                    let interval = time - lastPresented
-                    cadence.add(interval * 1_000)
-                    stages?.displayGrid120Hz.add(interval * 1_000)
-                    if interval > 0.025 { counts.gapsOver25ms += 1 }
-                    let input = arrival - lastArrival
-                    if let lastSource, sequence > lastSource, sequence - lastSource == 1,
-                       input > 0, lastArrival > 0, arrival <= time, lastArrival <= lastPresented {
-                        counts.adjacentPairs += 1
-                        if input > 0.025 { counts.adjacentInputGaps += 1 }
-                        if interval > 0.025 {
-                            counts.adjacentDisplayGaps += 1
-                            if input > 0.025 { counts.adjacentBothGaps += 1 }
-                        }
-                        if (0.012...0.021).contains(input) {
-                            counts.regularInputPairs += 1
-                            if interval > 0.025 { counts.displayGapsWithRegularInput += 1 }
-                        }
-                    }
+                if counts.presented == 1 {
+                    first = (sequence, arrival, time)
                 }
+                recordInterval(from: lastSource, arrival: lastArrival, time: lastPresented,
+                               to: sequence, arrival: arrival, time: time)
                 lastSource = sequence
                 lastPresented = time
                 lastArrival = arrival
@@ -169,6 +239,8 @@ final class Telemetry: @unchecked Sendable {
     // Attribute delayed completion and presentation by original input time.
     // The ordinary diagnostics and watchdog continue uninterrupted.
     struct Window: Encodable {
+        let slices: [Slice]?
+        let launch: LaunchContext?
         let counts: Counts
         let displayGrid120Hz, postGPUGrid120Hz: Grid120Hz
         let drawableWaitMS, replacedDrawableWaitMS, gpuEndToDisplayMS: Timing.Summary
@@ -189,7 +261,8 @@ final class Telemetry: @unchecked Sendable {
 
     private static func snapshot(_ t: Session) -> Window {
         let stages = t.stages!
-        return Window(counts: t.counts, displayGrid120Hz: stages.displayGrid120Hz,
+        return Window(slices: stages.slices, launch: stages.launch,
+                      counts: t.counts, displayGrid120Hz: stages.displayGrid120Hz,
                       postGPUGrid120Hz: stages.postGPUGrid120Hz, drawableWaitMS: stages.waits.summary,
                       replacedDrawableWaitMS: stages.replacementWaits.summary,
                       gpuEndToDisplayMS: stages.postGPU.summary, gpuMS: t.gpu.summary,
@@ -199,19 +272,25 @@ final class Telemetry: @unchecked Sendable {
 
     // The current section starts immediately, even while callbacks for the
     // preceding minute are draining. The lock is shared with frame admission.
-    func openSection(clock: () -> Double = CACurrentMediaTime) -> Double {
+    func openSection(launch: LaunchContext? = nil, clock: () -> Double = CACurrentMediaTime) -> Double {
         lock.withLock {
             precondition(previous == nil && stopBoundary == nil)
             let boundary = clock()
             previous = recording
             recording = section(at: boundary)
+            recording?.stages?.slices = Array(repeating: Slice(), count: 31)
+            recording?.stages?.launch = launch
             if let previous {
                 recording?.priorInput = previous.priorInput
-                recording?.lastArrival = previous.lastArrival
-                recording?.lastPresented = previous.lastPresented
-                recording?.lastSource = previous.lastSource
             }
             return boundary
+        }
+    }
+
+    func sampleDisplay(_ sample: DisplaySample, at now: Double) {
+        lock.withLock {
+            guard let start = recording?.start, now >= start, stopBoundary == nil else { return }
+            recording?.stages?.slices?[Stages.index(now - start)].display.add(sample)
         }
     }
 
@@ -221,6 +300,7 @@ final class Telemetry: @unchecked Sendable {
             // an older one can still be between timestamping and .received.
             guard let pending = previous, force ||
                 (pending.counts.settled && (recording?.counts.received ?? 0) > 0) else { return nil }
+            recording?.joinBoundary(after: pending)
             previous = nil
             return pending
         }
@@ -316,13 +396,6 @@ final class Telemetry: @unchecked Sendable {
                 recording?.observe(event, sequence: sequence, arrival: arrival)
             } else if let start = previous?.start, arrival >= start {
                 previous?.observe(event, sequence: sequence, arrival: arrival)
-                // Count the cross-boundary interval once, even when the last
-                // old presentation completes just after the new minute starts.
-                if case .presented = event, recording?.counts.presented == 0 {
-                    recording?.lastArrival = previous!.lastArrival
-                    recording?.lastPresented = previous!.lastPresented
-                    recording?.lastSource = previous!.lastSource
-                }
                 if case .received = event, recording?.counts.received == 0 {
                     recording?.priorInput = previous!.priorInput
                 }

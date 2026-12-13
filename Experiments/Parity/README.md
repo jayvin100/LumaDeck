@@ -11,6 +11,10 @@ Experiments/Pipeline/run.sh truth Playback
 
 `build` only compiles. The default `check` runs the same pixel verification after an idle preflight. Pixel verification is untimed. Keep clients closed during the test. Pixel comparisons include GPU readback, extra copies and synchronization. Never use elapsed time from that path for speed comparisons.
 
+## Lower-rate input
+
+In a separate ignored lab directory with local links to the project’s `Scripts` and `Experiments` directories, create `.build/reference-work` and copy the generated `scene` executable there. Run `LUMADECK_FULL_REFERENCE=1 LUMADECK_REFERENCE_RATE=10M python3 -B Experiments/Reference/encode.py` from the lab directory. Verify that the RGB manifest digest matches the standard full reference. Use the already built parity executable with the same Vulkan driver environment from this directory. This keeps the original 40M pair intact. Running the encoder in the main working directory replaces that pair.
+
 ## Procedure
 
 - [Generate the matched input and originals](../Reference/README.md). Require the full 120 RGB originals for comparisons of adjacent frames. The shorter option samples at 100 ms intervals and reports 18 within-shot pairs.

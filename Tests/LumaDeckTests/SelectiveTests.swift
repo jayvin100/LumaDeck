@@ -3,6 +3,44 @@ import XCTest
 @testable import LumaDeck
 
 final class SelectiveTests: XCTestCase {
+    #if DEBUG
+    func testEveryNormalizedCodeSurvivesTheMetalHistoryBuffer() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let scaler = try NeuralScaler(device: device, channels: 16, selective: true)
+        for format: MTLPixelFormat in [.r16Unorm, .r8Unorm] {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: 256,
+                                                                 height: 256, mipmapped: false)
+            desc.storageMode = .shared
+            let texture = try XCTUnwrap(device.makeTexture(descriptor: desc))
+            let region = MTLRegionMake2D(0, 0, 256, 256)
+            let codes = (0..<65536).map { UInt16($0) }
+            if format == .r16Unorm {
+                texture.replace(region: region, mipmapLevel: 0, withBytes: codes, bytesPerRow: 512)
+            } else {
+                let bytes = codes.map { UInt8(truncatingIfNeeded: $0) }
+                texture.replace(region: region, mipmapLevel: 0, withBytes: bytes, bytesPerRow: 256)
+            }
+            let command = try XCTUnwrap(queue.makeCommandBuffer())
+            _ = try scaler.encode(texture, into: command)
+            let history = try XCTUnwrap(scaler.previousLumaForTesting)
+            let length = codes.count * MemoryLayout<UInt16>.stride
+            XCTAssertEqual(history.length, length)
+            let result = try XCTUnwrap(device.makeBuffer(length: length, options: .storageModeShared))
+            let blit = try XCTUnwrap(command.makeBlitCommandEncoder())
+            blit.copy(from: history, sourceOffset: 0, to: result, destinationOffset: 0, size: length)
+            blit.endEncoding()
+            command.commit()
+            command.waitUntilCompleted()
+            XCTAssertEqual(command.status, .completed)
+            let values = result.contents().assumingMemoryBound(to: UInt16.self)
+            XCTAssertTrue(codes.indices.allSatisfy { i in
+                values[i] == (format == .r16Unorm ? codes[i] : (codes[i] & 255) * 257)
+            })
+        }
+    }
+    #endif
+
     func testExactLumaAcrossTileEdgesFramesAndDiscardedCommands() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let queue = try XCTUnwrap(device.makeCommandQueue())

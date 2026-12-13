@@ -1,3 +1,4 @@
+import CTransport
 import Foundation
 
 final class PairCancellation: @unchecked Sendable {
@@ -55,19 +56,74 @@ final class MediaHealth: @unchecked Sendable {
     private var intervalStart: Double?
     private var lostFrames = 0, recoveredFrames = 0, fecFailures = 0
 
+    // Video queue residence is included in assembly. Counter deltas are
+    // section-local, and pairs span sections only on a continuous stream.
+    struct Receiver: Encodable {
+        var frames = 0, matched = 0, repairs = 0, noParity = 0
+        var expiries = 0, skippedPackets = 0, queueOver4ms = 0
+        var assemblyMS = 0.0, queueMS = 0.0
+        var pairs = 0, deliveryGaps = 0, gapsWithQueue4ms = 0, gapsWithFirstPacketGap = 0
+        var targets = 0, rtts = 0, losses = 0
+        var targetSum = 0.0, rttSum = 0.0, lossSum = 0.0
+
+        func since(_ old: Self) -> Self {
+            Self(frames: frames - old.frames, matched: matched - old.matched,
+                 repairs: repairs - old.repairs, noParity: noParity - old.noParity,
+                 expiries: expiries - old.expiries, skippedPackets: skippedPackets - old.skippedPackets,
+                 queueOver4ms: queueOver4ms - old.queueOver4ms,
+                 assemblyMS: assemblyMS - old.assemblyMS, queueMS: queueMS - old.queueMS,
+                 pairs: pairs - old.pairs, deliveryGaps: deliveryGaps - old.deliveryGaps,
+                 gapsWithQueue4ms: gapsWithQueue4ms - old.gapsWithQueue4ms,
+                 gapsWithFirstPacketGap: gapsWithFirstPacketGap - old.gapsWithFirstPacketGap,
+                 targets: targets - old.targets, rtts: rtts - old.rtts, losses: losses - old.losses,
+                 targetSum: targetSum - old.targetSum, rttSum: rttSum - old.rttSum, lossSum: lossSum - old.lossSum)
+        }
+    }
+
+    private var priorFrame: (delivery: Double, firstPacket: Double)?
+
+    private func observeReceiver(_ t: LDVideoTiming, at now: Double) {
+        guard t.delivered else { return } // Stream headers share the callback.
+        work.receiver.frames += 1
+        if t.repaired { work.receiver.repairs += 1 }
+        work.receiver.expiries += Int(t.expiries)
+        work.receiver.skippedPackets += Int(t.skipped)
+        if t.hasTarget { work.receiver.targets += 1; work.receiver.targetSum += Double(t.target) }
+        if t.hasRTT { work.receiver.rtts += 1; work.receiver.rttSum += t.rtt }
+        if t.hasLoss { work.receiver.losses += 1; work.receiver.lossSum += t.loss }
+        guard t.matched else { priorFrame = nil; return }
+        work.receiver.matched += 1
+        if t.noParity { work.receiver.noParity += 1 }
+        work.receiver.assemblyMS += Double(t.assemblyUS) / 1000
+        work.receiver.queueMS += Double(t.queueUS) / 1000
+        if t.queueUS >= 4000 { work.receiver.queueOver4ms += 1 }
+        let first = now - Double(t.assemblyUS) / 1e6
+        if let priorFrame {
+            work.receiver.pairs += 1
+            if now - priorFrame.delivery > 0.025 {
+                work.receiver.deliveryGaps += 1
+                if t.queueUS >= 4000 { work.receiver.gapsWithQueue4ms += 1 }
+                if first - priorFrame.firstPacket > 0.025 { work.receiver.gapsWithFirstPacketGap += 1 }
+            }
+        }
+        priorFrame = (now, first)
+    }
+
     // Only synchronous video work on the shared receive thread can delay
     // the next PCM callback this way. VT completions run separately.
     struct ReceiveWork: Encodable {
         var callbacks = 0, over4ms = 0, overOneFrame = 0, admissionWaits = 0
         var callbackMS = 0.0, admissionWaitMS = 0.0
         var audioGapsHalfOccupied = 0
+        var receiver = Receiver()
 
         func since(_ old: ReceiveWork) -> ReceiveWork {
             ReceiveWork(callbacks: callbacks - old.callbacks, over4ms: over4ms - old.over4ms,
                         overOneFrame: overOneFrame - old.overOneFrame,
                         admissionWaits: admissionWaits - old.admissionWaits,
                         callbackMS: callbackMS - old.callbackMS, admissionWaitMS: admissionWaitMS - old.admissionWaitMS,
-                        audioGapsHalfOccupied: audioGapsHalfOccupied - old.audioGapsHalfOccupied)
+                        audioGapsHalfOccupied: audioGapsHalfOccupied - old.audioGapsHalfOccupied,
+                        receiver: receiver.since(old.receiver))
         }
     }
     private var work = ReceiveWork()
@@ -103,8 +159,9 @@ final class MediaHealth: @unchecked Sendable {
 
     // Compressed video delivered by the library, including parameter sets.
     // This excludes audio, FEC, protocol headers and missing payloads.
-    func video(_ now: Double, bytes count: Int, lost: Int32, recovered: Bool) {
+    func video(_ now: Double, bytes count: Int, lost: Int32, recovered: Bool, timing: LDVideoTiming = .init()) {
         lock.withLock {
+            observeReceiver(timing, at: now)
             lastPacket = now
             pauses.observe(video: true, at: now)
             if intervalStart == nil { intervalStart = now }
@@ -159,7 +216,7 @@ final class MediaHealth: @unchecked Sendable {
 
     func touch(_ now: Double) { lock.withLock { lastPacket = now } }
     func picture(_ now: Double) { lock.withLock { lastPicture = now } }
-    func reset(_ now: Double) { lock.withLock { lastPacket = now; lastPicture = now } }
+    func reset(_ now: Double) { lock.withLock { lastPacket = now; lastPicture = now; priorFrame = nil } }
     func stale(_ now: Double) -> Bool {
         lock.withLock { lastPacket.map { now - $0 >= 8 } ?? false }
     }

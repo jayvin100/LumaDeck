@@ -1,8 +1,108 @@
 import Foundation
+import CTransport
 import XCTest
 @testable import LumaDeck
 
 final class PlaybackRecorderTests: XCTestCase {
+    func testSlicesJoinBothCallbackOrdersAndClassifyNoPanelMode() throws {
+        let t = Telemetry()
+        var launch = Telemetry.LaunchContext()
+        launch.recordRead(seconds: 0.6)
+        _ = t.openSection(launch: launch) { 100 }
+        let sample = DisplaySample(visible: true, fullscreen: true, active: true, key: true,
+                                   transitioning: false, overlay: true, badge: false,
+                                   lowPower: false, hdr: true, headroom: 1.7)
+        t.sampleDisplay(sample, at: 102.1)
+        for i in 0..<3600 {
+            let arrival = 100.001 + Double(i) / 60
+            let end = arrival + 0.011
+            let show = FrameEvent.presented(at: end + (i < 1680 ? 0.011 : 0.021))
+            let gpu = FrameEvent.completed(gpuMS: 7.2, gpuEnd: end)
+            for event in [FrameEvent.received, .decoded, .submitted, i % 2 == 0 ? show : gpu, i % 2 == 0 ? gpu : show] {
+                t.record(event, sequence: UInt64(i), arrival: arrival, generation: 0)
+            }
+        }
+        emit(t, 3600, at: 160.1)
+        _ = t.freezeRecording { 160.5 }
+        let window = try XCTUnwrap(t.closeSection())
+        let slices = try XCTUnwrap(window.slices)
+        XCTAssertEqual(window.launch?.pairingRead, "over500ms")
+        XCTAssertEqual(slices.count, 31)
+        XCTAssertEqual(slices[30].presented, 1)
+        XCTAssertEqual(slices[1].display.overlay, 1)
+        XCTAssertEqual(slices[1].display.minHeadroom, 1.7)
+        XCTAssertEqual(slices[0].display.ticks, 0)
+        XCTAssertEqual(slices.reduce(0) { $0 + $1.grid.count }, window.presentationIntervalMS.count)
+        XCTAssertEqual(slices.reduce(0) { $0 + $1.within25ms }, window.counts.within25ms)
+        for (i, slice) in slices.prefix(30).enumerated() {
+            XCTAssertEqual(slice.matched, 120)
+            XCTAssertEqual(slice.postGPUSumMS / 120, i < 14 ? 11 : 21, accuracy: 0.001)
+        }
+        t.beginTrial { 180 }
+        XCTAssertNil(t.finishTrial()?.slices)
+    }
+
+    func testReversedPresentationCallbacksDoNotInventAMinuteBoundaryGap() throws {
+        for reversed in [false, true] {
+            let t = Telemetry()
+            _ = t.openSection { 100 }
+            let arrivals = [159.970, 159.986, 160.002]
+            func emit(_ event: FrameEvent, _ i: Int) {
+                t.record(event, sequence: UInt64(i), arrival: arrivals[i], generation: 0)
+            }
+            for i in arrivals.indices {
+                if i == 2 { _ = t.openSection { 160 } }
+                for e: FrameEvent in [.received, .decoded, .submitted, .completed(gpuMS: 6, gpuEnd: arrivals[i] + 0.010)] {
+                    emit(e, i)
+                }
+                if i == 0 { emit(.presented(at: arrivals[i] + 0.018), i) }
+            }
+            for i in reversed ? [2, 1] : [1, 2] { emit(.presented(at: arrivals[i] + 0.018), i) }
+            _ = t.freezeRecording { 161 }
+            let a = try XCTUnwrap(t.drainSection(force: false))
+            let b = try XCTUnwrap(t.closeSection())
+            for part in [a, b] {
+                XCTAssertEqual(part.counts.gapsOver25ms, 0)
+                XCTAssertEqual(part.counts.adjacentPairs, 1)
+                XCTAssertEqual(try XCTUnwrap(part.presentationIntervalMS.mean), 16, accuracy: 0.001)
+            }
+            XCTAssertEqual(b.slices?.first?.regularInputs, 1)
+        }
+    }
+
+    func testReceiverExcludesHeadersAndSeparatesQueueWaitFromFirstPacketGaps() {
+        let health = MediaHealth()
+        var timing = LDVideoTiming()
+        timing.delivered = true
+        timing.matched = true
+        timing.assemblyUS = 1000
+        health.video(10, bytes: 200, lost: 0, recovered: false, timing: timing)
+        let old = health.receiveSnapshot.work
+        health.video(10.01, bytes: 10, lost: 0, recovered: false)
+        timing.assemblyUS = 16000
+        timing.queueUS = 13500
+        timing.hasLoss = true
+        timing.repaired = true
+        health.video(10.03, bytes: 200, lost: 0, recovered: false, timing: timing)
+        timing.queueUS = 100
+        timing.assemblyUS = 2000
+        timing.hasLoss = false
+        timing.repaired = false
+        health.video(10.06, bytes: 200, lost: 0, recovered: false, timing: timing)
+        timing.matched = false
+        health.video(10.09, bytes: 200, lost: 0, recovered: false, timing: timing)
+        let stats = health.receiveSnapshot.work.since(old).receiver
+        XCTAssertEqual(stats.frames, 3)
+        XCTAssertEqual(stats.matched, 2)
+        XCTAssertEqual(stats.deliveryGaps, 2)
+        XCTAssertEqual(stats.gapsWithQueue4ms, 1)
+        XCTAssertEqual(stats.gapsWithFirstPacketGap, 1)
+        XCTAssertEqual(stats.repairs, 1)
+        XCTAssertEqual(stats.losses, 1)
+        XCTAssertEqual(stats.lossSum, 0)
+        XCTAssertEqual(stats.targets, 0)
+    }
+
     private final class Clock {
         var now = 10.0
     }

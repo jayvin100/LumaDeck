@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from summary import sections, summarize
+from summary import depth_trends, display_windows, sections, summarize
 
 
 def section(n):
@@ -23,6 +23,31 @@ def section(n):
 
 
 class SummaryTests(unittest.TestCase):
+    def test_depth_fit_splits_on_discontinuities(self):
+        rows = [section(3600) for _ in range(11)]
+        for index, row in enumerate(rows):
+            row.update(renderedAudioFrames=48000*60, postPullQueueFrameSum=(480+index*12)*3600)
+        rows[5]["audioPaddingFrames"] = 1
+        trends = depth_trends(rows)
+        self.assertEqual(len(trends), 2)
+        self.assertEqual(trends[0], dict(sections=5, queueSlopePPMAt48k=4.1667, rSquared=1.0))
+        rows[4]["video"]["launch"] = {}
+        self.assertEqual(len(depth_trends(rows)), 1)
+
+    def test_display_samples_need_both_grid_and_lag(self):
+        row = section(3600)
+        grid = dict(one=0, two=120, three=0, four=0, fiveOrMore=0, offGrid=0)
+        sample = dict(ticks=2, visible=2, fullscreen=2, active=2, key=2, transitioning=0,
+                      overlay=0, badge=0, lowPower=0, hdr=2)
+        slow = dict(presented=120, matched=120, grid=grid, postGPUSumMS=2400, display=sample)
+        row["video"]["slices"] = [slow, slow | dict(postGPUSumMS=1200), slow | dict(matched=60),
+                                   slow | dict(grid=grid | dict(two=20, offGrid=100))] + [dict(presented=0, matched=0, grid=grid)]*26 + [slow]
+        result = display_windows([row])
+        self.assertEqual(set(result), {"gridAlignedHighDelay", "lowDelay", "insufficient", "other"})
+        self.assertTrue(all(r["windows"] == 1 and r["ticks"] == 2 for r in result.values()))
+        with self.assertRaises(ValueError):
+            summarize([section(3600), row | {"build": "12"}])
+
     def test_unsettled_tail_and_weighting(self):
         a, b = section(3600), section(60)
         b.update(settled=False, videoMbps=10, audioGaps=1, postPullQueueFrameSum=0)

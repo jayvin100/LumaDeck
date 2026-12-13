@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include <chiaki/discovery.h>
+#include <chiaki/ld_timing.h>
 #include <chiaki/opusdecoder.h>
 #include <chiaki/session.h>
 #include <chiaki/thread.h>
@@ -284,7 +285,14 @@ static void display_restriction(void *context, bool restricted) {
 static bool video_received(uint8_t *bytes, size_t count, int32_t lost, bool recovered, void *context) {
     LDSession *s = context;
     // The parameter sets may arrive before CHIAKI_EVENT_CONNECTED.
-    return atomic_load(&s->phase) == Ended || s->cb.video(s->cb.context, bytes, count, lost, recovered);
+    LDFrameObservation o = ld_take_observation(&ld_receive_clock);
+    LDVideoTiming timing = {
+        .queueUS = o.queue_us, .assemblyUS = o.assembly_us, .expiries = o.expiries,
+        .skipped = o.skipped, .target = o.target, .rtt = o.rtt, .loss = o.loss,
+        .delivered = o.delivered, .matched = o.matched, .repaired = o.repaired,
+        .noParity = o.no_parity, .hasTarget = o.has_target, .hasRTT = o.has_rtt, .hasLoss = o.has_loss
+    };
+    return atomic_load(&s->phase) == Ended || s->cb.video(s->cb.context, bytes, count, lost, recovered, timing);
 }
 
 static void audio_format(uint32_t channels, uint32_t rate, void *context) {

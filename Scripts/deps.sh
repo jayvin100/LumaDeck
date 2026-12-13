@@ -83,7 +83,32 @@ if [[ ! -e "$src/$feedback_header" ]]; then
   rm -rf "$stage"
   trap - EXIT
 fi
-test "$(feedback_digest "$src" "$feedback_header")" = "$feedback_after"
+# Build 12, 2026-12-13. Keep receiver observations inside the private
+# export. The previous patch and this patch both change takion.c.
+timing_files=(lib/src/{takion,videoreceiver,streamconnection}.c)
+timing_header=lib/include/chiaki/ld_timing.h
+timing_before=7cc533ddeca165cacd1b65190d4cfae383a6d098e3ab74b51dc04424711f2d32
+timing_after=e2fedce1554bf32aef9805588ac26ff0b0b27ad0158970995f17bc9fcb644020
+timing_digest() {
+  local dir="$1"
+  shift
+  (cd "$dir" && shasum -a 256 "${timing_files[@]}" "$@" | shasum -a 256 | cut -d' ' -f1)
+}
+if [[ ! -e "$src/$timing_header" ]]; then
+  test "$(feedback_digest "$src" "$feedback_header")" = "$feedback_after"
+  test "$(timing_digest "$src")" = "$timing_before"
+  stage="$(mktemp -d "$root/timing.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  mkdir -p "$stage/lib/include/chiaki" "$stage/lib/src"
+  for path in "${timing_files[@]}"; do cp "$src/$path" "$stage/$path"; done
+  patch -s -f -d "$stage" -p1 < Scripts/receive-timing.patch
+  test "$(timing_digest "$stage" "$timing_header")" = "$timing_after"
+  for path in "${timing_files[@]}" "$timing_header"; do mv "$stage/$path" "$src/$path"; done
+  rm -rf "$stage"
+  trap - EXIT
+fi
+test "$(timing_digest "$src" "$timing_header")" = "$timing_after"
+test "$(feedback_digest "$src" "$feedback_header")" = c5d1c7f03a3fde2b82c75d52c30e4bebf60b4765ddec65f21e2ec4f3f5e63436
 if [[ ! -x "$root/python/bin/python3" ]]; then python3 -m venv "$root/python"; fi
 py="$root/python/bin/python3"
 if ! "$py" -c 'import google.protobuf; assert google.protobuf.__version__ == "5.29.6"' 2>/dev/null; then

@@ -18,6 +18,9 @@ SIZE = 3024 * 1701 * 3 * 2
 
 
 def encode(work):
+    rate = os.environ.get("LUMADECK_REFERENCE_RATE", "40M")
+    if rate not in ("40M", "10M"):
+        raise ValueError("Expected the 40M reference or the 10M stress input")
     # Keep the low-delay GOP, colorimetry, HDR metadata and AUDs of Scripts/fixture.py.
     params = ("pools=none:frame-threads=1:wpp=0:bframes=0:aud=1:repeat-headers=1:info=0:"
               "open-gop=0:keyint=60:scenecut=0:rc-lookahead=0:log-level=error:"
@@ -28,7 +31,7 @@ def encode(work):
     args = ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo",
             "-pixel_format", "yuv420p10le", "-video_size", f"{WIDTH}x{HEIGHT}",
             "-framerate", "60", "-i", "pipe:0", "-c:v", "libx265", "-profile:v", "main10",
-            "-preset", "ultrafast", "-b:v", "40M", "-x265-params", params, "-f", "hevc", str(clip)]
+            "-preset", "ultrafast", "-b:v", rate, "-x265-params", params, "-f", "hevc", str(clip)]
     with subprocess.Popen(args, stdin=subprocess.PIPE) as encoder:
         subprocess.run([ROOT / "reference-work/scene", work, str(COUNT), str(INTERVAL)],
                        stdout=encoder.stdin, check=True)
