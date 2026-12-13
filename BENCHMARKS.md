@@ -317,3 +317,9 @@ The final lab configuration uses a user-interactive input queue and latency-crit
 | Immediate | 59.924 | 0.747 | 12 | 33.81 | 36.125 | 300 |
 
 Minimum duration reduced intervals over 25 ms from 44 to zero but increased mean compressed-arrival-to-display time by 9.09 ms. The longest interval with minimum duration was 16.668 ms or less. The second immediate run peaked only slightly above 25 ms, so a strict count alone can exaggerate differences near the boundary. Refresh behavior was not independently locked. Keep minimum duration in the lab. Next compare earlier work submission and limited drawable depth at matched input timing. This short workload establishes neither controller latency nor a live improvement.
+
+### Coordinated live check on build 7
+
+A live minute settled and the previous build 6 result was retained locally. Compressed video and PCM callbacks repeatedly paused at the same time. The longest measured video decode delay was much shorter than the input gaps. Some GPU work exceeded a source period. All received pictures decoded, and the frames that did not reach the display were superseded. Audio ran short repeatedly. Opus concealment was infrequent, every measured decoder call produced PCM and the output unit reported no sample-time jumps. These counters cannot establish audible quality.
+
+The pinned transport handles audio and video on a common receive loop. Both callback timings are downstream of that loop. To separate waiting for new data from local delays, measure time in the wait, receive, handling and queue flush stages. Check packet arrival timing at the OS boundary if available. Keep only aggregates. Do not infer a particular link or a build-to-build speedup from separate flights.
