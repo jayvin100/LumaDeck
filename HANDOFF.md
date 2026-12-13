@@ -6,6 +6,8 @@ The private branch has [post-install Council changes](COUNCIL.md#findings-checke
 
 The [paired HDR experiment](BENCHMARKS.md#paired-hdr-rendering) compares 120 identical decoded frames using the old HQ preset and shader through libplacebo and the native playback renderer. LumaDeck reduced overall RGB error on this one synthetic scene. The comparison excludes both window systems, actual viewing and performance. Repeat with independent scenes.
 
+The [four-seat review](COUNCIL.md#the-council--build-9-review-scope) is complete. A follow-up [offline check](BENCHMARKS.md#audio-sequence-accounting) reproduced incorrect congestion estimates with duplicated and grouped audio units. The candidate counter assumes fixed packet width and known sequence boundaries. It has no connection to live feedback. Preserve the installed build and measure occurrence before changing network defaults.
+
 ## What to try next
 
 1. At the next coordinated launch, verify that the password prompt behavior is resolved and the Video menu shows automatic collection. Use the full session folder, including the last partial section. Check adjacent source and display intervals, drawable waits and time from GPU completion to display with build 9. Check the timing sample counts. Listen for crackle and A/V drift. If shared pauses recur, compare time waiting for input against time spent handling it and draining the video queue. Store aggregate counters only. Keep the existing registration, original client, preferences and Dock intact.

@@ -450,3 +450,22 @@ The pre-change session reducer produced retry delays of 1, 2, 4, 8 and 12 second
 The [presentation self-test](Experiments/Presentation/Delivery.swift) used 120 warmup and 2,160 measured synthetic sources on a 60,000/1,001 Hz clock. The deliberate input jitter advanced one phase per group of 60. A simulated display 12 ms after nominal source time produced 2,159 two-period intervals against the ideal 120 Hz grid. Both 24.99 and 25.01 ms classified as three periods in the app telemetry test. These are generated timestamps. They do not measure panel refresh, speed or latency. A dry run with a stub executable verified two visits to each window and process-activity combination. The real fullscreen path has only been compiled.
 
 The release build and 93 offline tests passed. The full-rate virtual recorder test exercised six hours at 60 Hz, with display intervals carried across minute boundaries and GPU-end matching in each section. The audio checks exercised 27 synthetic minutes plus 32 receiver histories and startup cases. Ring accounting included prefill, rejected writes, trimmed backlog and late pulls on a retiring route. No live console, physical sound output or timed GPU run was involved.
+
+### Audio sequence accounting
+
+Run `Experiments/Audio/receiver.sh` after preparing dependencies. The [synthetic check](Experiments/Audio/feedback.c) calls the linked receiver and reads the same packet statistics used for congestion reports. The test has no transport. Each row spans 20 source units after startup and a counter reset. The final packet arrives in every case. Received and lost columns count datagrams.
+
+| Input | Audio units delivered | Linked received / lost | Offline candidate received / lost |
+| --- | ---: | ---: | ---: |
+| One source per packet | 20 | 20 / 0 | 20 / 0 |
+| Duplicate fourth packet | 20 | 21 / 20 | 20 / 0 |
+| Missing fourth packet | 19 | 19 / 1 | 19 / 1 |
+| Missing fourth, duplicate eighth | 19 | 20 / 0 | 19 / 1 |
+| Two sources per packet | 20 | 10 / 10 | 10 / 0 |
+| Continuous across sequence wrap | 20 | 20 / 0 after narrowing | 20 / 0 |
+
+In the pinned library, the audio receiver passes the first frame index once per datagram. The packet counter compares the number of arrivals with the distance between frame indices. A duplicate can make the arrival count exceed the span, triggering a branch that counts the whole span as lost. One duplicate can also hide a missing packet. On wrap the subtraction produced an internal loss of 2⁶⁴ − 65,536. Narrowing that count to 16 bits produced zero in this example. This test did not send a congestion report.
+
+With a duplicate and 800 additional synthetic video packets received without loss, the shared estimate became 20 / 841, or 2.378%. The old default 5% cap would leave it unchanged. This example establishes a possible error in receiver feedback. Live packet grouping, duplicate frequency, console bitrate adaptation and any link to stutter remain unmeasured.
+
+The lab candidate tracks unique packet positions within a fixed-width sequence window. It passed all 502 generated combinations of absent or duplicated packets with one or two source units, plus separate checks for wrap, reordering and bounds. The original 32 audio histories passed as well. The candidate depends on a known first position, at most 64 slots and stable grouping. It cannot infer a missing tail without a later arrival. Before adoption, check variable grouping, delayed arrivals spanning reports and concurrent resets. Keep the trial separate from playback and use aggregate counts only.
