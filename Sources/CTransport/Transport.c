@@ -3,14 +3,18 @@
 // only for the duration of the call. Never synchronously reenter from a callback.
 #define __STDC_WANT_LIB_EXT1__ 1
 #include "CTransport.h"
+#include "libaway.h"
 
 #include <arpa/inet.h>
 #include <dispatch/dispatch.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <chiaki/discovery.h>
 #include <chiaki/ld_timing.h>
@@ -54,6 +58,61 @@ bool ld_valid_host(const char *host) {
     uint32_t ip = ntohl(addr.s_addr);
     if ((ip & 255) == 0 || (ip & 255) == 255) return false;
     return (ip >> 24) == 10 || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8;
+}
+
+// Ask the kernel which source it would use for this specific destination.
+// A UDP connect selects the route without sending a datagram. An unrelated
+// active VPN should never reduce the bitrate for a directly reachable PS5.
+LDRoute ld_route(const char *host) {
+    LDRoute route = {0};
+    struct sockaddr_in peer = { .sin_family = AF_INET, .sin_len = sizeof(peer),
+                                .sin_port = htons(CHIAKI_DISCOVERY_PORT_PS5) };
+    if (!ld_valid_host(host) || inet_pton(AF_INET, host, &peer.sin_addr) != 1) return route;
+    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd < 0) return route;
+    struct sockaddr_in source = {0};
+    socklen_t len = sizeof(source);
+    bool selected = connect(fd, (struct sockaddr *)&peer, sizeof(peer)) == 0 &&
+                    getsockname(fd, (struct sockaddr *)&source, &len) == 0;
+    close(fd);
+    if (!selected || source.sin_addr.s_addr == peer.sin_addr.s_addr) return route;
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces)) return route;
+    for (struct ifaddrs *it = interfaces; it; it = it->ifa_next) {
+        if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET || !(it->ifa_flags & IFF_UP) ||
+            (it->ifa_flags & IFF_LOOPBACK) ||
+            ((struct sockaddr_in *)it->ifa_addr)->sin_addr.s_addr != source.sin_addr.s_addr) continue;
+        uint32_t index = if_nametoindex(it->ifa_name);
+        if (route.index && route.index != index) { route = (LDRoute){0}; break; }
+        route.index = index;
+        route.tunnel = (it->ifa_flags & IFF_POINTOPOINT) || !strncmp(it->ifa_name, "utun", 4) ||
+                       !strncmp(it->ifa_name, "ipsec", 5);
+        uint32_t mask = it->ifa_netmask ? ((struct sockaddr_in *)it->ifa_netmask)->sin_addr.s_addr : 0;
+        route.direct = !route.tunnel && mask && !((source.sin_addr.s_addr ^ peer.sin_addr.s_addr) & mask);
+    }
+    freeifaddrs(interfaces);
+    return route;
+}
+
+static bool still_routed(const char *host, LDRoute expected) {
+    if (expected.away) return !expected.index && expected.tunnel;
+    if (!expected.index) return false;
+    LDRoute current = ld_route(host);
+    return current.index == expected.index && current.tunnel == expected.tunnel && current.direct == expected.direct;
+}
+
+int ld_away_validate(const uint8_t *file, size_t size, const char *host) {
+    return ld_valid_host(host) ? (int)ldwg_open((uint8_t *)file, size, (char *)host, 1) : 0;
+}
+
+LDRoute ld_away_open(const uint8_t *file, size_t size, const char *host) {
+    if (!ld_valid_host(host)) return (LDRoute){0};
+    uintptr_t handle = ldwg_open((uint8_t *)file, size, (char *)host, 0);
+    return (LDRoute){ .tunnel = handle != 0, .away = handle };
+}
+
+void ld_away_close(LDRoute route) {
+    if (route.away) ldwg_close(route.away);
 }
 
 static int hex_value(uint8_t c) {
@@ -156,27 +215,54 @@ static void discovered(ChiakiDiscoveryHost *host, void *context) {
     if (p->result) dispatch_semaphore_signal(p->done);
 }
 
-static bool open_discovery(ChiakiDiscovery *discovery) {
+static bool open_discovery(ChiakiDiscovery *discovery, LDRoute route) {
+    if (!route.index) return false;
     if (chiaki_discovery_init(discovery, &silent, AF_INET) != CHIAKI_ERR_SUCCESS) return false;
     const int disabled = 0;
-    if (setsockopt(discovery->socket, SOL_SOCKET, SO_BROADCAST, &disabled, sizeof(disabled))) {
+    if (setsockopt(discovery->socket, SOL_SOCKET, SO_BROADCAST, &disabled, sizeof(disabled)) ||
+        setsockopt(discovery->socket, IPPROTO_IP, IP_BOUND_IF, &route.index, sizeof(route.index))) {
         chiaki_discovery_fini(discovery);
         return false;
     }
     return true;
 }
 
-int ld_probe(const char *host, const uint8_t *mac6) {
+// The pinned lib exports its response parser without a header declaration.
+extern ChiakiErrorCode chiaki_discovery_srch_response_parse(ChiakiDiscoveryHost *, struct sockaddr *,
+    char *, size_t, char *, size_t);
+
+static int remote_discovery(LDRoute route, ChiakiDiscoveryPacket *packet, const char *host, const uint8_t *mac) {
+    char request[512], response[2048], address[INET_ADDRSTRLEN];
+    int length = chiaki_discovery_packet_fmt(request, sizeof(request), packet);
+    if (length <= 0 || length >= (int)sizeof(request)) return 0;
+    int count = ldwg_discover(route.away, request, length + 1, mac ? response : NULL, mac ? sizeof(response)-1 : 0);
+    wipe(request, sizeof(request));
+    if (!mac) return count == 0;
+    if (count <= 0 || count >= (int)sizeof(response)) return 0;
+    // The connected in-tunnel UDP socket accepts only the paired destination.
+    struct sockaddr_in peer = { .sin_family = AF_INET, .sin_len = sizeof(peer) };
+    if (inet_pton(AF_INET, host, &peer.sin_addr) != 1) return 0;
+    ChiakiDiscoveryHost reply;
+    response[count] = 0;
+    if (chiaki_discovery_srch_response_parse(&reply, (struct sockaddr *)&peer, address,
+        sizeof(address), response, count) != CHIAKI_ERR_SUCCESS) return 0;
+    if (!chiaki_discovery_host_is_ps5(&reply)) return -1;
+    if (reply.state != CHIAKI_DISCOVERY_HOST_STATE_READY && reply.state != CHIAKI_DISCOVERY_HOST_STATE_STANDBY) return 0;
+    return ld_host_state(reply.host_id, mac, reply.state == CHIAKI_DISCOVERY_HOST_STATE_STANDBY);
+}
+
+int ld_probe(const char *host, const uint8_t *mac6, LDRoute route) {
     if (!ld_valid_host(host) || !mac6 || !ready()) return 0;
     struct sockaddr_in target = { .sin_family = AF_INET, .sin_len = sizeof(target),
                                   .sin_port = htons(CHIAKI_DISCOVERY_PORT_PS5) };
     if (inet_pton(AF_INET, host, &target.sin_addr) != 1) return 0;
-    ChiakiDiscovery discovery;
-    if (!open_discovery(&discovery)) return 0;
-    Probe probe = { .done = dispatch_semaphore_create(0), .address = host, .mac = mac6 };
-    ChiakiDiscoveryThread thread;
     ChiakiDiscoveryPacket packet = { .cmd = CHIAKI_DISCOVERY_CMD_SRCH,
                                      .protocol_version = CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5 };
+    if (route.away) return remote_discovery(route, &packet, host, mac6);
+    ChiakiDiscovery discovery;
+    if (!open_discovery(&discovery, route)) return 0;
+    Probe probe = { .done = dispatch_semaphore_create(0), .address = host, .mac = mac6 };
+    ChiakiDiscoveryThread thread;
     if (probe.done && chiaki_discovery_thread_start(&thread, &discovery, discovered, &probe) == CHIAKI_ERR_SUCCESS) {
         if (chiaki_discovery_send(&discovery, &packet, (struct sockaddr *)&target, sizeof(target)) == CHIAKI_ERR_SUCCESS)
             dispatch_semaphore_wait(probe.done, dispatch_time(DISPATCH_TIME_NOW, 650 * NSEC_PER_MSEC));
@@ -187,11 +273,16 @@ int ld_probe(const char *host, const uint8_t *mac6) {
     return probe.result;
 }
 
-bool ld_wake(const char *host, const uint8_t *reg16) {
+bool ld_wake(const char *host, const uint8_t *reg16, LDRoute route) {
     uint64_t value;
     if (!ld_valid_host(host) || !registration_value(reg16, &value) || !ready()) return false;
+    if (route.away) {
+        ChiakiDiscoveryPacket packet = { .cmd = CHIAKI_DISCOVERY_CMD_WAKEUP,
+            .protocol_version = CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5, .user_credential = value };
+        return remote_discovery(route, &packet, host, NULL);
+    }
     ChiakiDiscovery discovery;
-    if (!open_discovery(&discovery)) return false;
+    if (!still_routed(host, route) || !open_discovery(&discovery, route)) return false;
     ChiakiErrorCode result = chiaki_discovery_wakeup(&silent, &discovery, host, value, true);
     chiaki_discovery_fini(&discovery);
     return result == CHIAKI_ERR_SUCCESS;
@@ -331,9 +422,10 @@ static void destroy(LDSession *s) {
     free(s);
 }
 
-LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16, LDCallbacks callbacks) {
+LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16, LDRoute route, uint32_t kbps, LDCallbacks callbacks) {
     if (!ld_valid_host(host) || !registration_value(reg16, NULL) || !key16 ||
-        !callbacks.event || !callbacks.video || !ready()) return NULL;
+        !callbacks.event || !callbacks.video || kbps < 8000 || kbps > 40000 ||
+        !still_routed(host, route) || !ready()) return NULL;
     LDSession *s = calloc(1, sizeof(*s));
     if (!s) return NULL;
     s->cb = callbacks;
@@ -342,7 +434,7 @@ LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16
         .ps5 = true, .host = host, .enable_dualsense = true,
         .enable_idr_on_fec_failure = true, .packet_loss_max = 1.0,
         .video_profile = { .width = 1920, .height = 1080, .max_fps = 60,
-                           .bitrate = 40000, .codec = CHIAKI_CODEC_H265_HDR }
+                           .bitrate = kbps, .codec = CHIAKI_CODEC_H265_HDR }
     };
     memcpy(info.regist_key, reg16, sizeof(info.regist_key));
     memcpy(info.morning, key16, sizeof(info.morning));
@@ -357,6 +449,10 @@ LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16
     ChiakiCtrlDisplaySink display = { .user = s, .cantdisplay_cb = display_restriction };
     chiaki_session_ctrl_set_display_sink(&s->stream, &display);
     ChiakiAudioSink sink = { .user = s, .header_cb = encoded_header, .frame_cb = encoded_frame };
+    if (route.away) {
+        s->stream.ld_remote = route.away;
+        s->stream.ld_dial = ldwg_dial;
+    }
     chiaki_opus_decoder_init(&s->opus, &silent);
     chiaki_opus_decoder_set_cb(&s->opus, audio_format, audio_received, s);
     chiaki_opus_decoder_get_sink(&s->opus, &s->opus_sink);

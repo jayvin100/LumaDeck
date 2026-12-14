@@ -667,3 +667,11 @@ The first sustained launch on the installed build produced 26 settled sections o
 - Five audio underruns, 4,928 padded and 6,624 discarded PCM frames occurred in the first, tenth and eleventh sections. The final 852 s had none. No rejected audio pushes or output clock jumps were reported. Queue-depth trends varied across stretches. Hold continuous resampling and compare longer sessions.
 
 Only aggregate results are retained here. No change to the installed app or playback policy followed this review.
+
+## Build 13 away transport
+
+2026-12-14. The full offline check passed 118 XCTest cases, six playback report tests and the encrypted transport suite. Synthetic router imports included a cropped JPEG QR, a carrier-shared endpoint and a malformed key. The two test peers exchanged an encrypted discovery round trip, two TCP connections and datagrams of 5 to 1,420 bytes on both media-related sockets. Ten repeated uninstrumented runs passed. A separate first race-instrumented check timed out on a single discovery attempt. With the production retry count and allowance for instrumentation on the test reads, the race check passed. No production deadline was lengthened for this test.
+
+The last package and signed installed replays each decoded 120 pictures with zero reported failures. The package displayed 118, replaced one and skipped one. The installation displayed 117, replaced one and skipped two. The 120-frame playback luma comparison was exact. These are cold windowed functional checks, with concurrent work during the last checks. No speedup or live pacing conclusion follows.
+
+The installed importer rejected an unreachable carrier-shared endpoint before writing a new entry. There was no live connection attempt or wake request. A real tunnel, discovery across the router, console control, startup from rest, sustained encrypted gameplay and a return to the home network still need owner-coordinated verification.

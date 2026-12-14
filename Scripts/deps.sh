@@ -107,8 +107,28 @@ if [[ ! -e "$src/$timing_header" ]]; then
   rm -rf "$stage"
   trap - EXIT
 fi
-test "$(timing_digest "$src" "$timing_header")" = "$timing_after"
-test "$(feedback_digest "$src" "$feedback_header")" = c5d1c7f03a3fde2b82c75d52c30e4bebf60b4765ddec65f21e2ec4f3f5e63436
+# Build 13. A paired console may use private sockets for the app-only
+# WireGuard connection. Verify the combined inputs on every cache hit.
+away_files=(lib/include/chiaki/{session,takion}.h lib/src/{session,ctrl,senkusha,streamconnection,takion,videoreceiver}.c
+            lib/include/chiaki/{ld_timing,packetstats}.h lib/src/{packetstats.c,audioreceiver.c,takion_rcvbuf.h})
+away_before=826379ca0aaeb1e6cb6bb44f5358d4ad9c69370a9702182195d4fbd293ce4351
+away_after=ef959acfd5012055c57cbbb8ace93df98f154a965ca2639ca49f828f80a2fc61
+away_digest() {
+  (cd "$1" && shasum -a 256 "${away_files[@]}" | shasum -a 256 | cut -d' ' -f1)
+}
+if [[ "$(away_digest "$src")" == "$away_before" ]]; then
+  stage="$(mktemp -d "$root/away.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  mkdir -p "$stage/lib/include/chiaki" "$stage/lib/src"
+  for path in "${away_files[@]}"; do cp "$src/$path" "$stage/$path"; done
+  patch -s -f -d "$stage" -p1 < Scripts/away.patch
+  test "$(away_digest "$stage")" = "$away_after"
+  for path in "${away_files[@]:0:7}"; do mv "$stage/$path" "$src/$path"; done
+  rm -rf "$stage"
+  trap - EXIT
+fi
+test "$(away_digest "$src")" = "$away_after"
+Scripts/away.sh
 if [[ ! -x "$root/python/bin/python3" ]]; then python3 -m venv "$root/python"; fi
 py="$root/python/bin/python3"
 if ! "$py" -c 'import google.protobuf; assert google.protobuf.__version__ == "5.29.6"' 2>/dev/null; then

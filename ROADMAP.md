@@ -11,6 +11,7 @@
 | 6 · Native UX | Installed preview reaches the console on ordinary launch | Verify fullscreen, shortcuts and exit across system events |
 | 7 · Qualification | Open | Matched moving content, controlled deadline tests, power and thermal soak, stability |
 | 8 · Installation | Side-by-side installed | Owner acceptance. Preserve the original installation and Dock |
+| 9 · Away from Home | Embedded WireGuard and automatic selection tested offline | Owner-coordinated remote wake, connection, sustained playback and handover back home require a reachable router |
 
 ## Highest-value next steps
 

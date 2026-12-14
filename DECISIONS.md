@@ -67,3 +67,9 @@ Bound the audio backlog threshold by the ring size while protecting prefill. Thi
 Keep one full-width reconstruction path. Store previous luma codes in 16 bits, independently verified for both normalized input formats. Prefer actual presentation reports and bounded two-second summaries with observed window state. Join the interval across minutes only when the previous section drains. The 25 ms response deadline and frame spacing are separate measurements.
 
 Avoid automatic interventions from a single unclassified timing change. A later offline comparison should retain the same layer through repeated fullscreen entry, test UI disturbances separately and measure recovery. Hold changes to packet release until observed waits distinguish buffered video from upstream arrival gaps. Audio recovery protects grouped-packet headroom on large pulls and discards obsolete output on a route restart. The nominal Mac speaker threshold stays unchanged.
+
+## Build 13 · automatic private connection
+
+Use the existing Remote Play registration and one renderer over two ways to reach the same console. Try the paired console first on any network. A Wi-Fi label cannot establish location. Only a matching status response can authorize a session or wake. Use a per-application tunnel after a miss to cover the case where the remote Wi-Fi uses the same address range as home. No Sony app handoff, browser credentials, port mapping, admin privileges or system-wide VPN changes.
+
+A private router endpoint prevents successful direct inbound play. Fail early, identify CGNAT separately, and retain the previous saved entry when import fails. Router reachability, carrier restrictions and live delivery remain open. A tunnel request is a starting budget. The new transport and the one-profile renderer are independent.

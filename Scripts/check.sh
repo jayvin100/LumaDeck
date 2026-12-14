@@ -3,6 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 Scripts/deps.sh
 Scripts/neural.sh
+Scripts/away.sh test
+python3 -B Experiments/Playback/test_summary.py
 swift test -j 4
 Experiments/Audio/check.sh
 Experiments/Audio/receiver.sh

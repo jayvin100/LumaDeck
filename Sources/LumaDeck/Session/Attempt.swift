@@ -6,7 +6,7 @@ import QuartzCore
 /// joined. Never synchronously hop to the main thread from a transport callback.
 final class Attempt: @unchecked Sendable {
     enum Notice {
-        case online, pin, restricted(Bool), waking, lost(String, retry: Bool), rumble(UInt8, UInt8), triggers(TriggerEffects)
+        case online, pin, restricted(Bool), waking, tryingAway, request(StreamRequest), lost(String, retry: Bool), rumble(UInt8, UInt8), triggers(TriggerEffects)
     }
     let id: UInt64
     let sound = SoundOutput()
@@ -18,6 +18,9 @@ final class Attempt: @unchecked Sendable {
     private let cancellation = NSLock()
     private var retiring = false
     private var inputs = InputQueue() // protected by cancellation
+    private var route = LDRoute()
+    private var metered = false
+    private var retryLimit: UInt32 = 20_000
     private var handle: OpaquePointer? // confined to queue
 
     init(id: UInt64, health: MediaHealth, decoder: VideoDecoder, validation: Bool = false, send: @escaping @Sendable (Notice) -> Void) {
@@ -73,20 +76,52 @@ final class Attempt: @unchecked Sendable {
         return cb
     }
 
-    func start(_ registration: Registration, allowWake: Bool) {
+    func start(_ registration: Registration, allowWake: Bool, metered: Bool, retryLimit: UInt32) {
         queue.async { [self] in
             guard registration.valid else {
                 send(.lost("Pair your console again.", retry: false))
                 return
             }
+            self.metered = metered
+            self.retryLimit = retryLimit
+            route = ld_route(registration.host)
             probe(registration, allowWake: allowWake, wakeDeadline: nil)
         }
     }
 
     private func probe(_ registration: Registration, allowWake: Bool, wakeDeadline: Double?, misses: Int = 0) {
         guard !cancellation.withLock({ retiring }) else { return }
-        let state = ld_probe(registration.host, Array(registration.mac))
+        let state = ld_probe(registration.host, Array(registration.mac), route)
         guard !cancellation.withLock({ retiring }) else { return }
+        switch SearchStep.next(state: state, misses: misses, route: route, sentWake: wakeDeadline != nil, validation: validation) {
+        case .probeAgain:
+            queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                self?.probe(registration, allowWake: allowWake, wakeDeadline: nil, misses: misses + 1)
+            }
+            return
+        case .openAway:
+            send(.tryingAway)
+            do {
+                guard let remote = try Away.open(for: registration) else {
+                    if state == -1 {
+                        send(.lost("A different console answered. Check your pairing or set up Away from Home.", retry: false))
+                    } else {
+                        send(.lost("PS5 unavailable. Check Local Network access or set up Away from Home.", retry: !allowWake))
+                    }
+                    return
+                }
+                route = remote
+                probe(registration, allowWake: allowWake, wakeDeadline: nil)
+            } catch Away.Problem.anotherConsole {
+                send(.lost("Away from Home belongs to another PS5. Import a new connection.", retry: false))
+            } catch Away.Problem.unreadable {
+                send(.lost("Unlock Keychain to access Away from Home.", retry: false))
+            } catch {
+                send(.lost("Couldn’t open the home connection. Check your internet connection and router settings.", retry: !allowWake))
+            }
+            return
+        case .continueLocally: break
+        }
         let now = CACurrentMediaTime()
         switch state {
         case 1:
@@ -94,25 +129,28 @@ final class Attempt: @unchecked Sendable {
                 send(.lost("Console became active before our wake request. Check cancelled.", retry: false))
                 return
             }
+            let request = StreamRequest(route: route, metered: metered, retryLimit: retryLimit)
+            send(.request(request))
             handle = ld_start(registration.host, Array(registration.registrationKey),
-                              Array(registration.sessionKey), callbacks)
+                              Array(registration.sessionKey), route, request.kbps, callbacks)
             if handle == nil { send(.lost("Remote Play could not start.", retry: true)) }
             return
         case 2 where allowWake && wakeDeadline == nil:
-            guard ld_wake(registration.host, Array(registration.registrationKey)) else {
+            guard ld_wake(registration.host, Array(registration.registrationKey), route) else {
                 send(.lost("The wake request could not be sent.", retry: false))
                 return
             }
             send(.waking)
-        case 0 where allowWake && wakeDeadline == nil && misses < 6:
+        case 0 where wakeDeadline == nil && (allowWake || route.away != 0) && misses < 6:
             queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.probe(registration, allowWake: true, wakeDeadline: nil, misses: misses + 1)
+                self?.probe(registration, allowWake: allowWake, wakeDeadline: nil, misses: misses + 1)
             }
             return
         case 0, 2:
             guard let deadline = wakeDeadline, deadline > now else {
-                send(.lost(state == 2 ? "The console is in rest mode." : "Console unavailable. Check Local Network access and the console address.",
-                           retry: state == 0))
+                let hint = route.away == 0 ? "Console unavailable. Check Local Network access." :
+                    "No PS5 reply through your router. Check the WireGuard peer, router reachability and PS5 power."
+                send(.lost(state == 2 ? "The console is in rest mode." : hint, retry: state == 0 && !allowWake))
                 return
             }
         default:
@@ -148,6 +186,8 @@ final class Attempt: @unchecked Sendable {
         queue.async { [self] in
             if let handle { ld_stop(handle, rest) }
             handle = nil
+            ld_away_close(route)
+            route = LDRoute()
             sound.stop()
             decoder.finish()
             done()

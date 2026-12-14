@@ -84,9 +84,9 @@ def display_windows(rows):
 
 def summarize(rows):
     rows = list(rows)
-    if (not rows or rows[0]["build"] not in ("11", "12")
+    if (not rows or rows[0]["build"] not in ("11", "12", "13")
             or any(r["live"] is not True or r["build"] != rows[0]["build"] for r in rows)):
-        raise ValueError("Expected one live launch from build 11 or 12")
+        raise ValueError("Expected one live launch from build 11, 12 or 13")
     counts = [r["video"]["counts"] for r in rows]
     received = sum(c["received"] for c in counts)
     shown = sum(c["presented"] for c in counts)
@@ -105,7 +105,19 @@ def summarize(rows):
         values = [r["video"][field] for r in rows if field in r["video"]]
         values = [v for v in values if v.get("mean") is not None]
         totals[field] = ratio(sum(v["count"] * v["mean"] for v in values), sum(v["count"] for v in values))
-    if rows[0]["build"] == "12":
+    if rows[0]["build"] == "13":
+        requests = []
+        for row in rows:
+            launch = row["video"].get("launch")
+            if launch is None:
+                continue
+            request = launch["stream"]
+            path, kbps = request["path"], request["kbps"]
+            if path not in ("local", "tunnel", "wireGuard") or type(kbps) is not int or not 8000 <= kbps <= 40000:
+                raise ValueError("Invalid stream request")
+            requests.append(dict(path=path, kbps=kbps))
+        totals["streamRequests"] = requests
+    if rows[0]["build"] in ("12", "13"):
         totals["displayWindows"] = display_windows(rows)
         rx = [r["receiveWork"]["receiver"] for r in rows]
         totals["receiver"] = {k: sum(d[k] for d in rx) for k in (
@@ -137,7 +149,7 @@ def summarize(rows):
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit("Pass one local Build 11 or 12 PlaybackSessions launch folder.")
+        sys.exit("Pass one local Build 11, 12 or 13 PlaybackSessions launch folder.")
     try:
         print(json.dumps(summarize(sections(Path(sys.argv[1]))), indent=2, allow_nan=False))
     except (OSError, KeyError, ValueError, TypeError, OverflowError):

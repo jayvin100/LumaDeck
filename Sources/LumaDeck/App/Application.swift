@@ -1,6 +1,7 @@
 import AppKit
 import CTransport
 import QuartzCore
+import Network
 
 @main
 @MainActor
@@ -21,6 +22,8 @@ final class Application: NSObject, NSApplicationDelegate {
     private var machine = SessionMachine()
     private var registration: Registration?
     private var attempt: Attempt?
+    private let network = NWPathMonitor()
+    private var retryLimit: UInt32 = 20_000
     private var replay: Replay?
     private var generation: UInt64 = 0
     private var operation: UInt64 = 0
@@ -59,6 +62,18 @@ final class Application: NSObject, NSApplicationDelegate {
         let args = Array(CommandLine.arguments.dropFirst())
         guard let launch = Launch(args, allowMeasurement: ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1")
         else { Self.abortRun("Invalid launch arguments. No connection attempted.") }
+        if launch == .importAway {
+            do {
+                guard let file = try FileHandle.standardInput.read(upToCount: 12 * 1024 * 1024 + 1),
+                      let saved = try Pairing.load() else { Self.abortRun("Pairing or router export unavailable.") }
+                try Away.save(file, for: saved, replace: false)
+                Self.note("Saved Away from Home locally. No connection attempted.")
+                exit(0)
+            } catch Away.Problem.invalid { Self.abortRun("The router export could not be validated.") }
+            catch Away.Problem.carrierShared { Self.abortRun("The router uses carrier-grade NAT. No connection saved.") }
+            catch Away.Problem.unavailable { Self.abortRun("Router endpoint is private or shared. Check home internet reachability.") }
+            catch { Self.abortRun("Could not import. Check the local pairing or replace the existing entry in the app.") }
+        }
         validation = launch == .wakeCheck || launch == .standby
         if case .replay(_, let measure) = launch {
             automated = true
@@ -67,6 +82,10 @@ final class Application: NSObject, NSApplicationDelegate {
         offline = automated || launch == .offline
         shell.onTrial = { [weak self] in self?.beginTrial() }
         shell.onShowDiagnostics = { [weak self] in self?.updateDiagnostics(CACurrentMediaTime()) }
+        if launch == .normal {
+            network.start(queue: work)
+            shell.onAway = { [weak self] url in self?.updateAway(url) }
+        }
         shell.onConnect = { [weak self] in self?.connect() }
         shell.onPair = { [weak self] in self?.pair($0, $1, $2) }
         shell.onQuit = { [weak self] in
@@ -159,7 +178,7 @@ final class Application: NSObject, NSApplicationDelegate {
         work.async { [weak self] in
             var state: Int32 = 0
             for _ in 0..<(probeOnly ? 25 : 8) {
-                state = ld_probe(configured.host, Array(configured.mac))
+                state = ld_probe(configured.host, Array(configured.mac), ld_route(configured.host))
                 if state == 2 || state == -1 || (state == 1 && !probeOnly) { break }
                 Thread.sleep(forTimeInterval: 0.8)
             }
@@ -250,6 +269,39 @@ final class Application: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func updateAway(_ url: URL?) {
+        guard idle, !offline, !validation, let registration else { return }
+        locked = true
+        let token = operation
+        home(url == nil ? "Removing home connection…" : "Checking router export…")
+        work.async { [weak self] in
+            let message: String
+            do {
+                if let url {
+                    let data = try Away.read(url)
+                    try Away.save(data, for: registration, replace: true)
+                    message = "Home connection saved. Choose Connect to try your PS5."
+                } else {
+                    try Away.remove()
+                    message = "Home connection removed. Your PS5 pairing is unchanged."
+                }
+            } catch Away.Problem.unreadable {
+                message = "Keychain could not update the home connection."
+            } catch Away.Problem.carrierShared {
+                message = "Your internet provider shares this address (CGNAT). Ask for a public IPv4 address, then import a fresh router file."
+            } catch Away.Problem.unavailable {
+                message = "Your router exported a private or shared address. Check whether it has a public internet address."
+            } catch {
+                message = "Choose a WireGuard file or QR image for your home network that includes the paired PS5."
+            }
+            DispatchQueue.main.async {
+                guard let self, self.operation == token else { return }
+                self.locked = false
+                self.home(message)
+            }
+        }
+    }
+
     private func connect() {
         guard !offline, !validation, idle, registration != nil else { return }
         handle(.connect)
@@ -286,6 +338,8 @@ final class Application: NSObject, NSApplicationDelegate {
             switch effect {
             case .start(let id, let mayWake):
                 guard let registration else { handle(.lost(id, retryable: false)); return }
+                if mayWake { retryLimit = 20_000 }
+                launchContext.stream = nil
                 home("Looking for your PS5…")
                 restricted = false
                 wakeCheck = WakeCheck()
@@ -297,8 +351,10 @@ final class Application: NSObject, NSApplicationDelegate {
                 }
                 attempt = session
                 prepareVideo { [weak self, weak session] in
-                    guard let session, self?.attempt === session else { return }
-                    session.start(registration, allowWake: mayWake)
+                    guard let self, let session, self.attempt === session else { return }
+                    let path = self.network.currentPath
+                    session.start(registration, allowWake: mayWake, metered: path.isExpensive || path.isConstrained,
+                                  retryLimit: self.retryLimit)
                 }
             case .stop(let id, let rest):
                 let session = attempt
@@ -389,6 +445,10 @@ final class Application: NSObject, NSApplicationDelegate {
             attempt?.health.reset(now)
             if !value { startRecording() }
             reconcileVideo()
+        case .tryingAway: home("Checking Away from Home…")
+        case .request(let stream):
+            launchContext.stream = stream
+            home("Connecting · " + stream.label)
         case .waking:
             if validation {
                 wakeCheck.woke(id)
@@ -397,6 +457,11 @@ final class Application: NSObject, NSApplicationDelegate {
             home("Waking your PS5…")
         case .lost(let message, let retry):
             if validation { Self.note(message) }
+            if retry, machine.isConnected, let stream = launchContext.stream, let health = attempt?.health {
+                let video = health.videoTotals()
+                retryLimit = stream.retryLimit(frames: health.receiveSnapshot.work.receiver.frames,
+                                               lost: video.lost, failedRepairs: video.fecFailures)
+            }
             status = message
             handle(.lost(id, retryable: retry && !validation))
         case .triggers(let effects): controller.triggers(effects)
@@ -600,7 +665,8 @@ final class Application: NSObject, NSApplicationDelegate {
             let video = session.health.videoSample(now)
             let rate = video.mbps.map { String(format: "%.1f", $0) } ?? "—"
             let audio = session.sound
-            return "\nVideo \(rate) Mb/s · lost \(video.lost) · recovered \(video.recovered)" +
+            let path = launchContext.stream.map { "\n\($0.label) · requested \($0.kbps / 1000) Mb/s" } ?? ""
+            return path + "\nVideo \(rate) Mb/s · lost \(video.lost) · recovered \(video.recovered)" +
                    "\nAudio \(audio.status) · queued \(audio.queuedFrames) · gaps \(audio.underruns) · dropped frames \(audio.droppedFrames)"
         } ?? ""
         shell.diagnostics(telemetry.snapshot() + extras)

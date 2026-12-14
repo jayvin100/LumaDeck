@@ -37,6 +37,9 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     var onTrial: () -> Void = {}
     var onShowDiagnostics: () -> Void = {}
     var onConnect: () -> Void = {}
+    var onAway: ((URL?) -> Void)? {
+        didSet { model.awayEnabled = onAway != nil }
+    }
     var onPair: (String, String, String) -> Void = { _, _, _ in }
     var onDisconnect: () -> Void = {}
     var onQuit: () -> Void = {}
@@ -137,6 +140,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
             else { self.pair() }
         }
         model.replay = { [weak self] in self?.openReplay() }
+        model.away = { [weak self] in self?.awaySettings() }
         model.pair = { [weak self] in self?.onPair($0, $1, $2) }
         model.login = { [weak self] in self?.onLogin($0) }
         model.cancelLogin = { [weak self] in self?.onDisconnect() }
@@ -235,6 +239,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         action(app, "Quit LumaDeck", #selector(quit), "q")
         let session = menu("Session")
         action(session, "Connect", #selector(connect), "k")
+        action(session, "Away from Home…", #selector(awaySettings))
         action(session, "Pair PS5…", #selector(pair))
         action(session, "Open HEVC Replay…", #selector(openReplay), "o")
         session.addItem(.separator())
@@ -261,6 +266,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         switch menuItem.action {
         case #selector(measurePlayback): return videoVisible && badge.isHidden
         case #selector(connect): return idle && model.paired
+        case #selector(awaySettings): return idle && model.paired && onAway != nil
         case #selector(pair), #selector(openReplay): return idle
         case #selector(disconnect): return videoVisible || model.busy
         default: return true
@@ -275,6 +281,45 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     @objc private func disconnect() { model.prompt = nil; onDisconnect() }
     @objc private func connect() { show(); onConnect() }
     @objc private func pair() { show(); model.prompt = .pair }
+
+    @objc private func awaySettings() {
+        guard idle, model.paired, onAway != nil else { return }
+        show()
+        let alert = NSAlert()
+        alert.messageText = "Away from Home"
+        alert.informativeText = """
+        LumaDeck looks for your PS5 nearby first. If it can’t find it, it tries your home router using WireGuard.
+
+        Import a dedicated WireGuard file or QR image from your router. LumaDeck saves it in Keychain on this Mac and uses it only for this PS5. Importing replaces any previous home connection.
+        """
+        alert.addButton(withTitle: "Import…")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Remove Connection…")
+        alert.beginSheetModal(for: window) { [weak self] choice in
+            guard let self, self.model.paired, !self.model.busy, !self.videoVisible else { return }
+            switch choice {
+            case .alertFirstButtonReturn:
+                let panel = NSOpenPanel()
+                panel.title = "Import Home Connection"
+                panel.message = "Select a WireGuard configuration (.conf) or an image of its QR code."
+                panel.allowedContentTypes = [UTType(filenameExtension: "conf") ?? .data, .plainText, .png, .jpeg, .heic]
+                panel.beginSheetModal(for: self.window) { [weak self] result in
+                    guard result == .OK, let url = panel.url else { return }
+                    self?.onAway?(url)
+                }
+            case .alertThirdButtonReturn:
+                let confirm = NSAlert()
+                confirm.messageText = "Remove the home connection from this Mac?"
+                confirm.informativeText = "Your local PS5 pairing and router settings will stay the same."
+                confirm.addButton(withTitle: "Cancel")
+                confirm.addButton(withTitle: "Remove")
+                confirm.beginSheetModal(for: self.window) { [weak self] response in
+                    if response == .alertSecondButtonReturn { self?.onAway?(nil) }
+                }
+            default: break
+            }
+        }
+    }
 
     @objc private func toggleDiagnostics(_ sender: NSMenuItem) {
         overlay.isHidden.toggle()
@@ -307,9 +352,11 @@ private final class LobbyState: ObservableObject {
     @Published var paired = false
     @Published var busy = false
     @Published var controller = false
+    @Published var awayEnabled = false
     @Published var prompt: Prompt?
     var primary = {}
     var replay = {}
+    var away = {}
     var pair: (String, String, String) -> Void = { _, _, _ in }
     var login: (String) -> Void = { _ in }
     var cancelLogin = {}
@@ -344,6 +391,11 @@ private struct Lobby: View {
                 .tint(Color(red: 0.28, green: 0.82, blue: 0.91))
                 .foregroundStyle(.black)
                 .keyboardShortcut(.defaultAction)
+                if model.awayEnabled && model.paired && !model.busy {
+                    Button("Away from Home…", action: model.away)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(.bottom, 24)
             VStack {

@@ -7,6 +7,7 @@ let native = root + "/.deps/native"
 let third = native + "/third-party"
 let archives = [
     native + "/lib/libchiaki.a",
+    native + "/lib/libaway.a",
     third + "/nanopb/libprotobuf-nanopb.a", third + "/libjerasure.a",
     third + "/libgf_complete.a", third + "/curl/lib/libcurl.a",
 ] + ["json-c/lib/libjson-c", "libevent/lib/libevent", "miniupnpc/lib/libminiupnpc",
@@ -18,7 +19,7 @@ let package = Package(
     targets: [
         .target(name: "CTransport", cSettings: [
             .unsafeFlags(["-I" + root + "/.deps/chiaki/lib/include", "-I" + native + "/lib/include",
-                          "-I/opt/homebrew/opt/openssl@3/include"])
+                          "-I" + native + "/lib", "-I/opt/homebrew/opt/openssl@3/include"])
         ], linkerSettings: [.unsafeFlags(archives), .linkedLibrary("z"),
                             .linkedFramework("CoreServices"), .linkedFramework("SystemConfiguration"),
                             .linkedFramework("Security")]),

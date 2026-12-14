@@ -1,6 +1,8 @@
-# Handoff · 2026-12-13
+# Handoff · 2026-12-14
 
-Branch `main`, installed preview 0.1.0 build 12. The native preview is in `~/Applications/LumaDeck.app`. Offline checks cover its signature, version, resources and executable. An ordinary launch automatically tries to connect to the paired console. Coordinate every live test with the owner. Preserve the earlier installation, local pairing, Dock and console state.
+Branch `main`, installed preview 0.1.0 build 13. The native preview is in `~/Applications/LumaDeck.app`. Offline checks cover its signature, version, resources and executable. An ordinary launch automatically tries to connect to the paired console. Coordinate every live test with the owner. Preserve the earlier installation, local pairing, Dock and console state.
+
+Build 13 tries the paired address first, then an app-only WireGuard route after a miss. See [setup](README.md#away-from-home) and [verification](BENCHMARKS.md#build-13-away-transport). No reachable router was available for the hotspot test. The carrier-shared address was rejected at import. No remote wake, remote session or return to LAN has been verified on this build. The in-app menu accepts a dedicated file or QR image privately. Revoke a peer on the router if its export has been shared. The existing local registration stays separate.
 
 The [Build 12 council](COUNCIL.md#build-12-review) identified a sustained increase of 10.66 ms after GPU completion during Build 11 play. No cause was established. Keep immediate presentation, default refresh behavior and the single intact renderer. The large-pull cap in `4fc7a38` was revised after a synthetic regression. See [Build 12 results](BENCHMARKS.md#build-12).
 
@@ -18,6 +20,8 @@ The owner observed one point with console-side drops and a recurring Mac passwor
 4. Continue [qualification](BENCHMARKS.md) at idle. Use one playback path with the intact 16-channel model. No model or quality options in the app. Use the named fixed controls only for offline regression work. Use fresh agents with identical briefs for council reviews.
 
 ## Verified
+
+- Build 13 passed the [offline checks](BENCHMARKS.md#build-13-away-transport), including the self-contained two-peer test, package, signature, installed executable and resources. Use the ordinary app only when a live attempt is intended.
 
 - Build 12 passed 111 XCTest cases and the separate full-rate six-hour recorder simulation. The packaged and installed offline replays each displayed 118 of 120 pictures. One was replaced and one skipped. Full luma equality held on 360 pictures.
 - Build 11 passed 102 XCTest cases including a six-hour virtual recorder run. Both the packaged and installed cold smoke runs decoded 120 pictures, presented 118, replaced one and skipped one. The later two play periods are summarized in the Build 12 measurements.

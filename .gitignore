@@ -17,6 +17,9 @@ DerivedData/
 *.p12
 *.key
 *.pem
+*.conf
+*.ovpn
+*.wg
 *.dSYM/
 __pycache__/
 .venv/

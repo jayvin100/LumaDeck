@@ -33,11 +33,21 @@ typedef struct {
 } LDCallbacks;
 // Caller validates fixed-length fields. All calls run on a serial worker. No logging.
 bool ld_pair(const char *host, const uint8_t *account8, uint32_t pin, uint8_t *mac6, uint8_t *reg16, uint8_t *key16, void *context, bool (*cancelled)(void *));
+// Local route selection sends no payload. Never archive interface identifiers.
+typedef struct {
+    uint32_t index;
+    bool tunnel, direct;
+    uintptr_t away;
+} LDRoute;
+LDRoute ld_route(const char *host);
+int ld_away_validate(const uint8_t *file, size_t size, const char *host);
+LDRoute ld_away_open(const uint8_t *file, size_t size, const char *host);
+void ld_away_close(LDRoute route); // once, after session stop and join
 // Probe the configured address before each attempt. Call wake only on 2, start only on 1.
 // Responses must match both source address and registered host ID. Wait up to 650 ms.
-int ld_probe(const char *host, const uint8_t *mac6); // targeted LAN discovery 0 unavailable, 1 awake, 2 standby, -1 mismatch
-bool ld_wake(const char *host, const uint8_t *reg16);
-LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16, LDCallbacks callbacks);
+int ld_probe(const char *host, const uint8_t *mac6, LDRoute route); // 0 unavailable, 1 awake, 2 standby, -1 mismatch
+bool ld_wake(const char *host, const uint8_t *reg16, LDRoute route);
+LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16, LDRoute route, uint32_t kbps, LDCallbacks callbacks);
 void ld_input(LDSession *, const LDInput *);
 void ld_login(LDSession *, const char *pin);
 void ld_stop(LDSession *, bool requestRest); // synchronously stop, join, fini, destroy

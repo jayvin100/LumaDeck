@@ -69,6 +69,23 @@ class SummaryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             summarize([row, section(1) | {"build": "10"}])
 
+    def test_away_requests_do_not_copy_private_fields(self):
+        row = section(60)
+        row["build"] = "13"
+        request = dict(path="wireGuard", kbps=12000, extra="omit")
+        row["video"]["launch"] = dict(stream=request)
+        row["video"]["slices"] = [dict(presented=0, matched=0, grid=dict(
+            one=0, two=0, three=0, four=0, fiveOrMore=0, offGrid=0))] * 31
+        row["receiveWork"]["receiver"] = dict.fromkeys(
+            "frames matched repairs noParity expiries skippedPackets queueOver4ms assemblyMS queueMS pairs "
+            "deliveryGaps gapsWithQueue4ms gapsWithFirstPacketGap targets rtts losses targetSum rttSum lossSum".split(), 0)
+        result = summarize([row])
+        self.assertEqual(result["streamRequests"], [dict(path="wireGuard", kbps=12000)])
+        self.assertIn("receiver", result)
+        request["path"] = "unknown"
+        with self.assertRaises(ValueError):
+            summarize([row])
+
     def test_session_sequence(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

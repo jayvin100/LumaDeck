@@ -3,12 +3,13 @@ import Foundation
 /// Only an ordinary start may load a pairing and automatically connect.
 /// Diagnostic requests are mutually exclusive, even when misspelled.
 enum Launch: Equatable {
-    case normal, offline, standby, wakeCheck
+    case normal, offline, standby, wakeCheck, importAway
     case replay(String, measure: Bool)
 
     init?(_ arguments: [String], allowMeasurement: Bool) {
         switch arguments {
         case []: self = .normal
+        case ["--import-away"]: self = .importAway
         case ["--offline"]: self = .offline
         case ["--verify-standby"]: self = .standby
         case ["--verify-wake-and-quit"]: self = .wakeCheck

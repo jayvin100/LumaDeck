@@ -1,0 +1,53 @@
+--- a/lib/include/chiaki/session.h
++++ b/lib/include/chiaki/session.h
+@@ -213,0 +214,3 @@
++	// LumaDeck 2026-12-14: optional per-session console transport.
++	uintptr_t ld_remote;
++	int (*ld_dial)(uintptr_t, int);
+--- a/lib/include/chiaki/takion.h
++++ b/lib/include/chiaki/takion.h
+@@ -108,0 +109,4 @@
++	// LumaDeck 2026-12-14: optional per-session console transport.
++	uintptr_t ld_remote;
++	int (*ld_dial)(uintptr_t, int);
++	int ld_port;
+--- a/lib/src/session.c
++++ b/lib/src/session.c
+@@ -817 +817 @@
+-			session_sock = socket(ai->ai_family, SOCK_STREAM, 0);
++			session_sock = session->ld_dial ? session->ld_dial(session->ld_remote, SESSION_PORT) : socket(ai->ai_family, SOCK_STREAM, 0);
+@@ -840 +840 @@
+-			err = chiaki_stop_pipe_connect(&session->stop_pipe, session_sock, sa, ai->ai_addrlen, 5000);
++			err = session->ld_dial ? CHIAKI_ERR_SUCCESS : chiaki_stop_pipe_connect(&session->stop_pipe, session_sock, sa, ai->ai_addrlen, 5000);
+--- a/lib/src/ctrl.c
++++ b/lib/src/ctrl.c
+@@ -363 +363 @@
+-	chiaki_socket_t sock = socket(sa->sa_family, SOCK_STREAM, IPPROTO_TCP);
++	chiaki_socket_t sock = session->ld_dial ? session->ld_dial(session->ld_remote, SESSION_CTRL_PORT) : socket(sa->sa_family, SOCK_STREAM, IPPROTO_TCP);
+@@ -383 +383 @@
+-	err = chiaki_stop_pipe_connect(&ctrl->stop_pipe, sock, sa, addr->ai_addrlen, 5000);
++	err = session->ld_dial ? CHIAKI_ERR_SUCCESS : chiaki_stop_pipe_connect(&ctrl->stop_pipe, sock, sa, addr->ai_addrlen, 5000);
+--- a/lib/src/senkusha.c
++++ b/lib/src/senkusha.c
+@@ -134,0 +135,3 @@
++	takion_info.ld_remote = session->ld_remote;
++	takion_info.ld_dial = session->ld_dial;
++	takion_info.ld_port = SENKUSHA_PORT;
+--- a/lib/src/streamconnection.c
++++ b/lib/src/streamconnection.c
+@@ -151,0 +152,3 @@
++	takion_info.ld_remote = session->ld_remote;
++	takion_info.ld_dial = session->ld_dial;
++	takion_info.ld_port = STREAM_CONNECTION_PORT;
+--- a/lib/src/takion.c
++++ b/lib/src/takion.c
+@@ -346,0 +347,9 @@
++		}
++	}
++	else if(info->ld_dial)
++	{
++		takion->sock = info->ld_dial(info->ld_remote, info->ld_port);
++		if(CHIAKI_SOCKET_IS_INVALID(takion->sock))
++		{
++			ret = CHIAKI_ERR_NETWORK;
++			goto error_pipe;

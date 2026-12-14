@@ -33,6 +33,7 @@ final class Telemetry: @unchecked Sendable {
     struct LaunchContext: Encodable {
         var pairingRead: String?
         var pinRequests = 0
+        var stream: StreamRequest?
 
         mutating func recordRead(seconds: Double) {
             pairingRead = seconds < 0.05 ? "under50ms" : seconds < 0.5 ? "50to500ms" : "over500ms"
