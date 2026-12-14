@@ -1037,3 +1037,45 @@ A trial copy of the working tree (pointer hidden again 1.5 s after it rests over
 **Every 50 ms hitch is a keyframe from the console.** 19 random-access pictures arrived in 236 s, 6 to 37 s apart and mostly 9 to 15 s. All 15 hitches outside the AWDL periods are these pictures: 120 to 160 kB, an arrival gap of 47 to 52 ms, of which 14 to 16 ms is assembly of the large picture and the rest a skipped picture slot before its first packet. The transport reported no lost picture on any of the 14,150 callbacks and the recorder no FEC failure, and the pinned library asks for a keyframe only after an FEC failure, so the app did not request them. The screen held one picture for 50 to 75 ms each time. Why the console sends them is not known.
 
 Checked and ruled out for these keyframes: the console's reported bitrate target stayed at 77.67 Mbit/s and its reported loss at zero in every minute, so it was not adapting; their times show no phase relation to the client's 200 ms congestion reports (resultant length 0.57 for 15 keyframes, the same as at unrelated periods); and the large pictures in the 2 s before and after are alike in size, so they are not scene cuts. Each keyframe is close to one frame period of the bitrate target (162 kB), which is why it takes a full period to arrive whatever the requested rate, and one or two pictures of 125 to 130 kB follow it. The launch settings carry no keyframe interval.
+
+How long each hitch lasts depends on the keyframe's size and on the GPU. The six keyframes of 156 kB or more were followed by a 30 to 32 ms wait for the next picture, the nine of 151 kB or less by 8 to 16 ms: one slot of the 77.67 Mbit/s target holds 155 kB, so a larger keyframe costs a second slot. Eight of the 15 keyframes also took 17 to 23 ms on the GPU against 8.6 to 11.7 ms for the other seven, each after 42 to 49 ms with nothing to render. The same idle time preceded the fast seven, so idleness alone does not decide it. The size split was found by [Astra's review](COUNCIL.md#keyframe-review--2026-12-15) and both were recomputed here.
+
+### Keyframes against reported loss and scene · 00:43 to 00:47
+
+A trial copy of Build 16 with the temporary trace extended by the loss fraction the client last reported to the console, read at every picture. Live, fullscreen, 210 s, unchanged request. The owner was asked to stand still for a minute, play for 90 s and stand still again; what was actually on screen in each part is not yet confirmed. An AWDL period covered the first 8 s.
+
+- **The client reported no loss.** The reported fraction was zero at all 12,449 pictures, no picture advertised zero parity, and the transport lost none. With the earlier checks, nothing the client sends is left as a cause.
+- **Every keyframe takes the place of a new picture, never a refinement.** In this run and the previous one together, the picture before the skipped slot was a refinement 27 times of 27. The console holds back a new game picture for one slot and sends it as a keyframe, as the encoder patent cited in the [review](COUNCIL.md#keyframe-review--2026-12-15) describes for a detected scene change.
+- **They stopped for 52 s and then came back.** From 12.7 to 65.4 s there was no keyframe; new pictures in that span had a median of 52 to 69 kB and the stream ran at 14 to 19 Mbit/s. From 65 s to the end there were 12, 6 to 18 s apart, with new pictures near 20 kB and 5 to 7 Mbit/s. The ratio of new to refinement size did not separate the two spans. The previous run never exceeded 35 kB and had keyframes throughout.
+- Seven of the 12 keyframes took 17 to 23 ms on the GPU against a median of 8.7 ms for ordinary new pictures, as before.
+
+The owner's account afterwards: a helicopter hovering in the game's cinematic camera with changing shots, then flying around, then hovering in the cinematic camera again. So the 52 s without a keyframe contained real camera cuts, which arrived as ordinary pictures of up to 126 kB, and the keyframes came while flying and in the second, lighter cinematic span. They follow a light stream, not cuts or action.
+
+### Keyframes against requested bitrate and frame rate · 00:52 to 00:59
+
+The same trial copy with the request overridden, four launches of 85 s back to back while the owner flew around; the first 10 s of each are left out. AWDL periods covered about 30 s of the first and third launches. The client reported no loss in any of them.
+
+| Request | Stream | Keyframes in 72 s | Keyframe size | Delivery gap before | Held on screen |
+|---|---:|---:|---:|---:|---:|
+| 25,000 kbit/s, 60 | 10.5 Mbit/s | 1 | 46 kB | 47 ms | 42 ms |
+| 80,000 kbit/s, 60 | 5.5 Mbit/s | 5 | 51 to 161 kB | 39 to 51 ms | 42 to 62 ms |
+| 40,000 kbit/s, 60 | 5.7 Mbit/s | 5 | 73 to 78 kB | 48 to 52 ms | 38 to 75 ms |
+| 80,000 kbit/s, 30 | 6.3 Mbit/s | 5 | 270 to 302 kB | 93 to 99 ms | 104 to 112 ms |
+
+- **Halving the request does not stop them.** At 40,000 every keyframe sat at the smaller one-slot limit (81 kB) and took as long to arrive. At 80,000 the two keyframes of 51 and 89 kB arrived in 39 to 41 ms, so the higher request gives the shorter hitch when the keyframe is not at its limit.
+- **A 30 pictures a second request does not stop them and doubles each hitch**, because the skipped slot and the keyframe each last 33 ms. Rejected.
+- **The 25,000 launch is not a matched comparison.** Its new pictures sat near the 51 kB limit for a minute, so the scene was the heavy kind that had no keyframes at 80,000 either. Whether a low request stops them in a light scene is untested; it would also cap heavy scenes, which use 14 to 19 Mbit/s unconstrained.
+- Arrival to on screen was 16.8 ms median at 80,000, 17.4 at 40,000 and 16.4 at 30 pictures a second.
+
+Not known: what in a light stream makes the console's encoder send them.
+
+### Spacing lab · hold-small against immediate · 00:35
+
+`Experiments/Presentation/spacing.sh live5994 repeat30 "immediate hold-small"` at `d4b0705`, fullscreen, idle gate passed, four visits of 3,120 pictures in mirrored order, all valid (no slow window, 81 to 83% odd steps).
+
+| Arm | New to new exact | One step off | New arrival to screen, mean / p90 | Refinement shown 2 steps after: next new exact |
+|---|---:|---:|---:|---:|
+| Immediate | 63.1% | 33.4% | 18.84 / 21.41 ms | 0% of 1,022 |
+| Hold small pictures 12.5 ms | 64.7% | 32.1% | 19.05 / 21.48 ms | 0% of 981 |
+
+**The lab reproduces the live pattern**: 63% exact against 61% live, never exact after a refinement shown two steps after its picture, 93 to 95% after three. **The 12.5 ms hold changed nothing.** The call was made on all 3,120 refinements and they still reached the screen two steps (8.3 ms) after the new picture about 500 times a visit, so on this display `present(afterMinimumDuration:)` does not keep a picture up for three steps. The 1.6-point difference is a little over one standard error for 3,118 intervals an arm and came with 0.2 ms more delay, so the arm is rejected. Dense reconstruction and the timed arms are unrun.

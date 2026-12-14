@@ -101,6 +101,12 @@ Fullscreen HDR playback through Build 14 was composited. The [cause](BENCHMARKS.
 - **Request 80,000 kbit/s at home.** The console honours it and paces each frame out at 90 to 118 Mbit/s instead of 38 to 40. On a [matched calm scene](BENCHMARKS.md#home-request-of-80000-against-40000-kbits) a frame completed 1.8 ms sooner (0.85 against 2.66 ms), arrival intervals were tighter (p99 21.6 against 24.8 ms) and the time from arrival to the screen was unchanged, with no loss. Larger frames gain in proportion. The encoded video rate did not rise, so the picture is not sharper. The gain is a few milliseconds, not the larger differences of the first unmatched pair. Away routes keep 20,000 and 12,000. Reconsider if a home link shows loss or if the two unexplained bursts of late pictures at 80,000 recur.
 - **Record the stream's peak** per two-second slice, with a count of slices where it was assumed.
 
+## Build 16 · pointer and stream request · 2026-12-15
+
+- **Hide the pointer again 1.5 s after it rests over the video.** One trackpad touch used to leave it visible, and the session after such a touch ran on the slow display path. With the change a [live run with two touches](BENCHMARKS.md#pointer-change-and-picture-types--0016-to-0020) stayed fast. The menu bar stays reachable.
+- **Keep the request at 80,000 kbit/s and 60 pictures a second.** The console's unrequested keyframes [persist at 40,000 and at 30 pictures a second](BENCHMARKS.md#keyframes-against-requested-bitrate-and-frame-rate--0052-to-0059); 30 doubles each hitch and 40,000 never shortens one.
+- **No minimum hold for small pictures.** The [lab](BENCHMARKS.md#spacing-lab--hold-small-against-immediate--0035) showed the system does not honour a 12.5 ms hold on this display.
+
 ## Home console behind a system VPN route · 2026-12-14
 
 At home, Connect went to PSN and failed. A system VPN held a host route for the console's home address, advertised by a peer that was offline. The system sent the local search into the tunnel and nothing answered. One status query bound to Wi-Fi reached the console. The same query on the system route did not.

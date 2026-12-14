@@ -248,6 +248,18 @@ The owner saw stutter on the laptop in Build 15. Four reviewers (GPT-6.3 Astra, 
 
 **Next.** A live check of the pointer change. A lab input that alternates full-change and near-identical pictures at 60 per second on the fast path, with arms for immediate presentation, a 12.5 ms minimum hold on small pictures, dense reconstruction and timed presentation. A second trace with picture types.
 
+## Keyframe review · 2026-12-15
+
+One seat, GPT-6.3 Astra, read-only at `1c11076` with the second per-picture trace, asked why the console sends unrequested keyframes. A web search by a separate agent ran alongside.
+
+- **Verified in the trace:** keyframes of 156 kB or more cost two picture slots and smaller ones cost one, matching a sender that paces at its bitrate target. Eight of 15 keyframes took about twice the usual GPU time after the renderer had idled for over 40 ms.
+- **Verified in source, not active in that run:** the library raises an advertised parity count of zero to one, so such a picture is reported as one lost packet. Upstream chiaki-ng removed this in its pull request 937. The recorder counted no zero-parity picture in the traced session.
+- **Not found:** any client message that prompts the keyframes, or any public account of the cause. One upstream pull request states that the console does not send a keyframe on its own.
+- **Web search:** no public account of unrequested keyframes at this interval and no reported fix. A Sony cloud-gaming encoder patent (US11344799B2) describes a scene-change detector that re-encodes a picture as an I-frame one period later and may skip pictures after an I-frame, which fits the skipped slot before each keyframe and the second slot after a large one; that the console's Remote Play encoder does this is an inference. A chiaki-ng issue (367) ties a periodic lag to the console's HDMI state, and press reports describe a PS5 stutter about every 8 s with VRR output on; neither mentions keyframes.
+- **Proposed experiment:** a 60 to 75 s live run that records every outgoing congestion report, advertised parity, frame-index steps and picture types, at 40,000 kbit/s to see whether the two-slot threshold moves to about 78 kB.
+- **Next step chosen:** one live run at the unchanged request with the reported loss logged per picture, split into a still scene, normal play and a still scene. Keyframes that stop in the still scene point at the encoder's scene-change detector; a reported loss before each keyframe points at the client.
+- **Outcome:** the client reported no loss at any picture, and the keyframes persisted at 40,000 kbit/s and at 30 pictures a second. They came in light scenes and not on real camera cuts, so the scene-change reading of the patent does not fit as stated. The trigger remains unknown and is on the console.
+
 ## PSN review
 
 2026-12-14. Four fresh reviewers at extra-high reasoning received the same full brief, frozen LumaDeck tree `302e805d` based on `c8d2355`, PS5 Remote `da5495ea` and upstream `f30da0aa`. This review supersedes the earlier identification of the working client as Sony RemotePlay. The [PS5 Remote comparison](../Experiments/PSN/README.md) records the trace and source locations. The additional tests and library changes came after review.
