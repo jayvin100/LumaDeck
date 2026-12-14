@@ -84,9 +84,9 @@ def display_windows(rows):
 
 def summarize(rows):
     rows = list(rows)
-    if (not rows or rows[0]["build"] not in ("11", "12", "13", "14", "15")
+    if (not rows or rows[0]["build"] not in ("11", "12", "13", "14", "15", "16")
             or any(r["live"] is not True or r["build"] != rows[0]["build"] for r in rows)):
-        raise ValueError("Expected one live launch from build 11 through 15")
+        raise ValueError("Expected one live launch from build 11 through 16")
     counts = [r["video"]["counts"] for r in rows]
     received = sum(c["received"] for c in counts)
     shown = sum(c["presented"] for c in counts)
@@ -105,7 +105,7 @@ def summarize(rows):
         values = [r["video"][field] for r in rows if field in r["video"]]
         values = [v for v in values if v.get("mean") is not None]
         totals[field] = ratio(sum(v["count"] * v["mean"] for v in values), sum(v["count"] for v in values))
-    if rows[0]["build"] in ("13", "14", "15"):
+    if rows[0]["build"] in ("13", "14", "15", "16"):
         requests = []
         for row in rows:
             launch = row["video"].get("launch")
@@ -117,7 +117,7 @@ def summarize(rows):
                 raise ValueError("Invalid stream request")
             requests.append(dict(path=path, kbps=kbps))
         totals["streamRequests"] = requests
-    if rows[0]["build"] in ("12", "13", "14", "15"):
+    if rows[0]["build"] in ("12", "13", "14", "15", "16"):
         totals["displayWindows"] = display_windows(rows)
         rx = [r["receiveWork"]["receiver"] for r in rows]
         totals["receiver"] = {k: sum(d[k] for d in rx) for k in (

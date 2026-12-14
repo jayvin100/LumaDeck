@@ -8,11 +8,13 @@ struct DisplaySample {
     /// The stream's HDR peak in cd/m². `assumedPeak` marks a stream that declared none.
     var peak: Double?
     var assumedPeak = false
+    /// The app last saw the pointer move and has not hidden it since. Not proof of what the system draws.
+    var pointer = false
 }
 
 struct DisplaySamples: Encodable {
     var ticks = 0, visible = 0, fullscreen = 0, active = 0, key = 0, transitioning = 0
-    var overlay = 0, badge = 0, lowPower = 0, hdr = 0
+    var overlay = 0, badge = 0, lowPower = 0, hdr = 0, pointer = 0
     var minHeadroom, maxHeadroom: Double?
     var maxPeak: Double?
     var assumedPeak = 0
@@ -28,6 +30,7 @@ struct DisplaySamples: Encodable {
         if sample.badge { badge += 1 }
         if sample.lowPower { lowPower += 1 }
         if sample.hdr { hdr += 1 }
+        if sample.pointer { pointer += 1 }
         if let h = sample.headroom, h > 0, h.isFinite {
             minHeadroom = min(minHeadroom ?? h, h)
             maxHeadroom = max(maxHeadroom ?? h, h)

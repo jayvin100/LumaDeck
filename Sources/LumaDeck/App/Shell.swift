@@ -4,14 +4,35 @@ import QuartzCore
 import UniformTypeIdentifiers
 
 /// The Metal view stays attached when the lobby or a sheet is visible.
+/// When a pointer that moved over the video may be hidden again. A visible
+/// pointer costs the fast display path, so it rests soon after it stops.
+struct PointerRest {
+    static let delay = 1.5
+    private(set) var lastMove: Double?
+
+    mutating func moved(at now: Double) { lastMove = now }
+    mutating func clear() { lastMove = nil }
+    /// Seconds until the pointer may hide. Nil when it has not moved since it last hid.
+    func remaining(at now: Double) -> Double? { lastMove.map { max(0, $0 + Self.delay - now) } }
+}
+
 private final class VideoSurface: NSView {
     let metalLayer = CAMetalLayer()
+    /// The pointer moved or was pressed over this view in the key window.
+    var onPointer: () -> Void = {}
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         layer = metalLayer
         wantsLayer = true
+        addTrackingArea(NSTrackingArea(rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self, userInfo: nil))
     }
+
+    override func mouseMoved(with event: NSEvent) { onPointer(); super.mouseMoved(with: event) }
+    override func mouseEntered(with event: NSEvent) { onPointer(); super.mouseEntered(with: event) }
+    override func mouseDown(with event: NSEvent) { onPointer(); super.mouseDown(with: event) }
 
     required init?(coder: NSCoder) { fatalError("Programmatic view") }
 
@@ -123,6 +144,9 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     private var psnPicker: NSAlert?
     private var transitioning = false
     private var pendingFullscreen: Bool?
+    private var pointerRest = PointerRest()
+    private var pointerTimer: Timer?
+    private var pointerShown = true
     var expectsPresentation: Bool {
         window.isVisible && window.occlusionState.contains(.visible) && !transitioning && videoVisible
     }
@@ -134,7 +158,8 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
                       overlay: !overlay.isHidden, badge: !badge.isHidden,
                       lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
                       hdr: layer.wantsExtendedDynamicRangeContent,
-                      headroom: window.screen.map { Double($0.maximumExtendedDynamicRangeColorComponentValue) })
+                      headroom: window.screen.map { Double($0.maximumExtendedDynamicRangeColorComponentValue) },
+                      pointer: pointerShown)
     }
 
     override init() {
@@ -207,6 +232,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         model.pair = { [weak self] in self?.onPair($0, $1, $2) }
         model.login = { [weak self] in self?.onLogin($0) }
         model.cancelLogin = { [weak self] in self?.onDisconnect() }
+        surface.onPointer = { [weak self] in self?.pointerMoved() }
         installMenus()
         window.center()
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
@@ -230,12 +256,62 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         model.offerSignIn = false
         model.prompt = nil
         home.isHidden = true
-        NSCursor.setHiddenUntilMouseMoves(true)
+        hidePointer()
         if fullscreen { requestFullscreen(true) }
     }
 
+    /// Hidden until it next moves. Movement over the video starts the rest timer.
+    private func hidePointer() {
+        pointerRest.clear()
+        pointerShown = false
+        NSCursor.setHiddenUntilMouseMoves(true)
+    }
+
+    private func pointerMoved() {
+        guard videoVisible else { return }
+        pointerShown = true
+        pointerRest.moved(at: CACurrentMediaTime())
+        armPointerTimer()
+    }
+
+    /// One timer at a time. It runs in the default mode only, so it waits while a menu tracks.
+    private func armPointerTimer() {
+        guard pointerTimer == nil, let wait = pointerRest.remaining(at: CACurrentMediaTime()) else { return }
+        let timer = Timer(timeInterval: max(wait, 0.05), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pointerRested() }
+        }
+        timer.tolerance = 0.1
+        RunLoop.main.add(timer, forMode: .default)
+        pointerTimer = timer
+    }
+
+    private func pointerRested() {
+        pointerTimer = nil
+        guard videoVisible, let wait = pointerRest.remaining(at: CACurrentMediaTime()) else { return }
+        if wait > 0 { armPointerTimer(); return }
+        // Another app's window, the menu bar, a sheet or an inactive app keeps the pointer.
+        guard pointerOverVideo else { pointerRest.clear(); return }
+        hidePointer()
+    }
+
+    private var pointerOverVideo: Bool {
+        guard NSApp.isActive, window.isKeyWindow, window.attachedSheet == nil, !transitioning else { return false }
+        let point = NSEvent.mouseLocation
+        guard NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == window.windowNumber else { return false }
+        return surface.bounds.contains(surface.convert(window.convertPoint(fromScreen: point), from: nil))
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { pointerMoved() }
+
     func showHome(_ status: String, paired: Bool, busy: Bool, offerSignIn: Bool = false) {
         if videoVisible { requestFullscreen(false) }
+        if videoVisible {
+            pointerTimer?.invalidate()
+            pointerTimer = nil
+            pointerRest.clear()
+            pointerShown = true
+            NSCursor.setHiddenUntilMouseMoves(false)
+        }
         home.isHidden = false
         model.status = status
         model.paired = paired
@@ -286,7 +362,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     func windowWillEnterFullScreen(_ notification: Notification) { transitioning = true }
     func windowWillExitFullScreen(_ notification: Notification) { transitioning = true }
     func windowDidEnterFullScreen(_ notification: Notification) {
-        if videoVisible { NSCursor.setHiddenUntilMouseMoves(true) }
+        if videoVisible { hidePointer() }
         transitionEnded()
     }
     func windowDidExitFullScreen(_ notification: Notification) { transitionEnded() }
