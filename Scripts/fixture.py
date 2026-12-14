@@ -84,16 +84,17 @@ def pattern(motion=False):
             yield neutral[:120 * WIDTH] + plane + neutral[120 * WIDTH:]
 
 
-def encode(path, motion=False):
+def encode(path, motion=False, *, mbps=None):
     params = ("pools=none:frame-threads=1:wpp=0:bframes=0:aud=1:repeat-headers=1:info=0:"
               "open-gop=0:keyint=60:scenecut=0:rc-lookahead=0:log-level=error:"
               "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:range=limited:"
               "chromaloc=0:master-display=G(8500,39850)B(6550,2300)R(35400,14600)"
               "WP(15635,16450)L(10000000,1):max-cll=1000,400")
+    control = ["-qp", "16"] if mbps is None else ["-b:v", f"{mbps}M"]
     args = ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo",
             "-pixel_format", "yuv420p10le", "-video_size", f"{WIDTH}x{HEIGHT}",
             "-framerate", "60", "-i", "pipe:0", "-c:v", "libx265", "-profile:v", "main10",
-            "-preset", "ultrafast", "-qp", "16", "-x265-params", params, "-f", "hevc", str(path)]
+            "-preset", "ultrafast", *control, "-x265-params", params, "-f", "hevc", str(path)]
     with subprocess.Popen(args, stdin=subprocess.PIPE) as process:
         for block in pattern(motion):
             process.stdin.write(block)

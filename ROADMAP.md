@@ -11,9 +11,15 @@
 | 6 · Native UX | Installed preview reaches the console on ordinary launch | Verify fullscreen, shortcuts and exit across system events |
 | 7 · Qualification | Open | Matched moving content, controlled deadline tests, power and thermal soak, stability |
 | 8 · Installation | Side-by-side installed | Owner acceptance. Preserve the original installation and Dock |
-| 9 · Away from Home | Embedded WireGuard and automatic selection tested offline | Owner-coordinated remote wake, connection, sustained playback and handover back home require a reachable router |
+| 9 · Away from Home | Real PSN sign-in, PS5 link and console request work. The direct connection timed out on one outside network. Port guessing is installed and untried. WireGuard passed encrypted loopback checks | One away Connect on the owner's next trip, then wake, gameplay and return to LAN |
 
 ## Highest-value next steps
+
+**Local play comes first while the owner is home.** Confirm one ordinary Build 14 session at home, then continue the playback work below.
+
+**Away play waits for the next trip.** The [PSN implementation](Experiments/PSN/README.md) shares the native player and handles one-time console selection, the final local recheck and joined stop. Sign-in follows chiaki-ng's flow with client values the owner enters once. The real sign-in, device list and console request work. The [direct connection](BENCHMARKS.md#psn-sign-in-with-the-chiaki-ng-flow) has not. Ask for one Connect away from home, then separate awake, standby, busy-console, hotspot, Wi-Fi and return-to-LAN tests. Keep the [router-only check](TESTING.md#router-only-check) independent. A PSN sign-in does not require a router export.
+
+**Playback research.** The [synthetic payload trials](BENCHMARKS.md#synthetic-main10-payloads) isolate burst size and encoding error. [Matched full-resolution HDR scores](BENCHMARKS.md#hdr-at-away-request-rates) show that the lower rates increased highlight error on one scene. Next, compare additional motion and highlight patterns at equal measured throughput, and verify actual delivery before changing request rates.
 
 1. Retain the [Build 12 live baseline](BENCHMARKS.md#build-12-live-baseline). In offline experiments vary synthetic frame sizes at a regular first-packet cadence and vary presentation phase separately. Compare spacing after regular and irregular input at matched mean delay. Check whether the earlier display-delay change recurs across fullscreen re-entry with the same renderer. A longer coordinated live run is still needed.
 2. Follow the [independent review proposals and stop conditions](COUNCIL.md). A [120 Hz request alone](BENCHMARKS.md#fullscreen-refresh-request) missed more deadlines. Compare immediate playback with earlier reconstruction and late composition on the [production fullscreen surface](Experiments/Presentation/README.md#window-and-process-activity). Measure remaining deadline budget when GPU work finishes, input clock error, displayed spacing and latency across arrival phases. Repeat the selective and dense controls in the same idle window.

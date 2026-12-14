@@ -1,0 +1,177 @@
+--- a/lib/include/chiaki/session.h
++++ b/lib/include/chiaki/session.h
+@@ -216,0 +217 @@
++	bool ld_psn_rejected_console; // LumaDeck 2026-12-14. Inspect after registration join.
+--- a/lib/src/session.c
++++ b/lib/src/session.c
+@@ -1149,0 +1150,4 @@
++				// A timeout, absent reply or missing expected identity proves no mismatch.
++				session->ld_psn_rejected_console = event->registered_host &&
++					memcmp(session->ld_psn_expected_mac, (const uint8_t[6]){0}, 6) &&
++					memcmp(event->registered_host->server_mac, (const uint8_t[6]){0}, 6);
+--- a/lib/include/chiaki/remote/holepunch.h
++++ b/lib/include/chiaki/remote/holepunch.h
+@@ -100,0 +101,5 @@
++// LumaDeck 2026-12-14. The callback remains borrowed on this thread until return.
++CHIAKI_EXPORT ChiakiErrorCode chiaki_ld_list_devices(const char *token, ChiakiHolepunchConsoleType type,
++    ChiakiHolepunchDeviceInfo **devices, size_t *count, ChiakiLog *log,
++    void *context, bool (*cancelled)(void *));
++
+--- a/lib/src/remote/holepunch.c
++++ b/lib/src/remote/holepunch.c
+@@ -467,0 +468,31 @@
++    return chiaki_ld_list_devices(psn_oauth2_token, console_type, devices, device_count, log, NULL, NULL);
++}
++
++// LumaDeck 2026-12-14. Device lookup occurs before the session can be cancelled.
++typedef struct { void *context; bool (*cancelled)(void *); } LDDeviceLookup;
++
++static int ld_device_progress(void *user, curl_off_t total, curl_off_t received,
++                              curl_off_t send_total, curl_off_t sent)
++{
++    (void)total; (void)received; (void)send_total; (void)sent;
++    const LDDeviceLookup *lookup = user;
++    return lookup->cancelled && lookup->cancelled(lookup->context);
++}
++
++static void ld_clear_oauth_header(char *header)
++{
++    if (!header) return;
++    volatile char *p = header;
++    while (*p) *p++ = 0;
++    free(header);
++}
++
++CHIAKI_EXPORT ChiakiErrorCode chiaki_ld_list_devices(
++    const char* psn_oauth2_token, ChiakiHolepunchConsoleType console_type,
++    ChiakiHolepunchDeviceInfo **devices, size_t *device_count, ChiakiLog *log,
++    void *context, bool (*cancelled)(void *))
++{
++    *devices = NULL;
++    *device_count = 0;
++    LDDeviceLookup lookup = {context, cancelled};
++    if (ld_device_progress(&lookup, 0, 0, 0, 0)) return CHIAKI_ERR_CANCELED;
+@@ -497,25 +528,34 @@
+-    struct curl_slist *headers = NULL;
+-    headers = curl_slist_append(headers, "Accept-Language: jp");
+-    headers = curl_slist_append(headers, oauth_header);
+-
+-    CURLcode res = curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+-    if(res != CURLE_OK)
+-        CHIAKI_LOGW(log, "chiaki_holepunch_list_devices: CURL setopt CURLOPT_FAILONERROR failed with CURL error %s", curl_easy_strerror(res));
+-    res = curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);
+-    if(res != CURLE_OK)
+-        CHIAKI_LOGW(log, "chiaki_holepunch_list_devices: CURL setopt CURLOPT_TIMEOUT failed with CURL error %s", curl_easy_strerror(res));
+-    res = curl_easy_setopt(curl, CURLOPT_URL, url);
+-    if(res != CURLE_OK)
+-        CHIAKI_LOGW(log, "chiaki_holepunch_list_devices: CURL setopt CURLOPT_URL failed with CURL error %s", curl_easy_strerror(res));
+-    res = curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+-    if(res != CURLE_OK)
+-        CHIAKI_LOGW(log, "chiaki_holepunch_list_devices: CURL setopt CURLOPT_HTTPHEADER failed with CURL error %s", curl_easy_strerror(res));
+-    res = curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_cb);
+-    if(res != CURLE_OK)
+-        CHIAKI_LOGW(log, "chiaki_holepunch_list_devices: CURL setopt CURLOPT_WRITEFUNCTION failed with CURL error %s", curl_easy_strerror(res));
+-    res = curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void*)&response_data);
+-    if(res != CURLE_OK)
+-        CHIAKI_LOGW(log, "chiaki_holepunch_list_devices: CURL setopt CURLOPT_WRITEDATA failed with CURL error %s", curl_easy_strerror(res));
+-
+-    res = curl_easy_perform(curl);
+-    curl_slist_free_all(headers);
++    struct curl_slist *headers = curl_slist_append(NULL, oauth_header);
++    if (!headers)
++    {
++        err = CHIAKI_ERR_MEMORY;
++        goto cleanup;
++    }
++    struct curl_slist *with_language = curl_slist_append(headers, "Accept-Language: jp");
++    if (!with_language)
++    {
++        err = CHIAKI_ERR_MEMORY;
++        goto cleanup;
++    }
++    headers = with_language;
++    if (curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L) != CURLE_OK ||
++        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 5000L) != CURLE_OK ||
++        curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)262144) != CURLE_OK ||
++        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, ld_device_progress) != CURLE_OK ||
++        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &lookup) != CURLE_OK ||
++        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L) != CURLE_OK ||
++        curl_easy_setopt(curl, CURLOPT_URL, url) != CURLE_OK ||
++        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers) != CURLE_OK ||
++        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_cb) != CURLE_OK ||
++        curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void*)&response_data) != CURLE_OK)
++    {
++        err = CHIAKI_ERR_NETWORK;
++        goto cleanup;
++    }
++
++    CURLcode res = curl_easy_perform(curl);
++    if (res == CURLE_ABORTED_BY_CALLBACK || ld_device_progress(&lookup, 0, 0, 0, 0))
++    {
++        err = CHIAKI_ERR_CANCELED;
++        goto cleanup;
++    }
+@@ -548,0 +589 @@
++        err = CHIAKI_ERR_MEMORY;
+@@ -576 +617,14 @@
+-    *devices = malloc(sizeof(ChiakiHolepunchDeviceInfo) * num_clients);
++    // LumaDeck 2026-12-14. Require bounded, unambiguous PS5 identities.
++    if (num_clients > 64)
++    {
++        err = CHIAKI_ERR_INVALID_DATA;
++        goto cleanup_json;
++    }
++    if (!num_clients)
++    {
++        *devices = NULL;
++        *device_count = 0;
++        err = CHIAKI_ERR_SUCCESS;
++        goto cleanup_json;
++    }
++    *devices = calloc(num_clients, sizeof(ChiakiHolepunchDeviceInfo));
+@@ -580 +634,2 @@
+-        return CHIAKI_ERR_MEMORY;
++        err = CHIAKI_ERR_MEMORY;
++        goto cleanup_json;
+@@ -585 +640 @@
+-        ChiakiHolepunchDeviceInfo device;
++        ChiakiHolepunchDeviceInfo device = {0};
+@@ -600,0 +656,6 @@
++        if (json_object_get_string_len(duid) != 2 * sizeof(device.device_uid) ||
++            strspn(json_object_get_string(duid), "0123456789abcdefABCDEF") != 2 * sizeof(device.device_uid))
++        {
++            err = CHIAKI_ERR_INVALID_DATA;
++            goto cleanup_devices;
++        }
+@@ -606 +667 @@
+-            goto cleanup_json;
++            goto cleanup_devices;
+@@ -658 +719,7 @@
+-        strncpy(device.device_name, json_object_get_string(device_name), sizeof(device.device_name));
++        size_t name_size = json_object_get_string_len(device_name);
++        if (name_size > sizeof(device.device_name) || strlen(json_object_get_string(device_name)) != name_size)
++        {
++            err = CHIAKI_ERR_INVALID_DATA;
++            goto cleanup_devices;
++        }
++        memcpy(device.device_name, json_object_get_string(device_name), name_size);
+@@ -670 +737,2 @@
+-    free(oauth_header);
++    curl_slist_free_all(headers);
++    ld_clear_oauth_header(oauth_header);
+@@ -758 +826,5 @@
+-    make_oauth2_header(&session->oauth_header, psn_oauth2_token);
++    if (make_oauth2_header(&session->oauth_header, psn_oauth2_token) != CHIAKI_ERR_SUCCESS)
++    {
++        free(session);
++        return NULL;
++    }
+@@ -766,0 +839 @@
++        ld_clear_oauth_header(session->oauth_header);
+@@ -1888,2 +1961 @@
+-    if (session->oauth_header)
+-        free(session->oauth_header);
++    ld_clear_oauth_header(session->oauth_header);
+@@ -2091 +2163 @@
+-        free(response_data->data);
++        // The caller still owns the previous allocation on failure.

@@ -55,7 +55,7 @@ Starting with build 9, the app opens a new section when a normal connection beco
 
 Each session pauses during a restricted screen, disconnect or retry. A fresh connection resumes collection. Clean quit waits for queued writes. A crash, forced quit or storage failure can lose unsaved data. Check the menu for write failures and inspect `settled` before interpreting every section. In particular a partial final section can still have outstanding callbacks. Replay and validation never activate automatic logging.
 
-For one Build 11, 12 or 13 launch, run `python3 -B Experiments/Playback/summary.py "$folder"` locally with the path to one launch directory. It checks the numeric sequence, includes unsettled sections and short tails, pools frame counts and interval moments and weights bitrate by counter time. It rejects other builds, replay reports and gaps in the file sequence. Compare `postGPUSamples` with `presented` before interpreting latency. Check the individual sections for drift, startup events and reconnects. A complete file sequence cannot detect a missing final write. Run `python3 -B Experiments/Playback/test_summary.py` for synthetic checks.
+For one Build 11 through 14 launch, run `python3 -B Experiments/Playback/summary.py "$folder"` locally with the path to one launch directory. It checks the numeric sequence, includes unsettled sections and short tails, pools frame counts and interval moments and weights bitrate by counter time. It rejects other builds, replay reports and gaps in the file sequence. Compare `postGPUSamples` with `presented` before interpreting latency. Check the individual sections for drift, startup events and reconnects. A complete file sequence cannot detect a missing final write. Run `python3 -B Experiments/Playback/test_summary.py` for synthetic checks.
 
 Build 12 adds an array of 30 two-second windows and one rollover tail. Source arrival chooses the window, even for late callbacks. Each window records aggregate timing, cadence and once-per-second samples of LumaDeck's own window state, overlay, badge, HDR request, display headroom and Low Power Mode. A short event between samples may be invisible. The reader compares windows with at least 90 matched frames and intervals and 95% pairing coverage. High delay means at least 18 ms after GPU completion and 95% of intervals near multiples of 8.33 ms. Low delay means at most 14 ms. These are exploratory signatures. Neither proves direct scanout or actual refresh rate. The reader excludes the overflow tail only from this classification. Keep the first fullscreen baseline free of manual badges and diagnostics.
 
@@ -102,10 +102,47 @@ At each step check the observable result before moving on.
 5. Only with the owner ready to end play, check connected ⌘Q and confirm the console actually enters rest. A successful enqueue does not prove this. Relaunch from Finder and test targeted wake.
 6. Collect controlled trials, matched 30–60 minute thermal runs and a multi-hour candidate session. Never capture or publish personal footage or session reports. Keep the previous Dock workflow until the owner accepts the result.
 
-## Build 13 away checks
+## Away checks
+
+### PSN without an account or console
+
+After preparing dependencies in the isolated export, run these [offline checks](Experiments/PSN/README.md).
+
+```sh
+swift test -j 3 --filter PSN
+swift test --scratch-path .build/swift-thread -j 3 --sanitize thread --filter PSN
+Experiments/PSN/check.sh
+Experiments/PSN/check.sh sanitize
+Experiments/PSN/check.sh thread
+```
+
+None of these checks opens a browser, the Keychain or a connection. Client values in tests are synthetic.
+
+The Swift tests use a hidden menu, synthetic sign-in addresses and client values, temporary in-memory grants and injected account and transport operations. Sixteen Connect scenarios include a slow local PS5, an overlapping subnet with and without a link, interrupted lookup, a wake-disabled return to LAN and a timeout after a possible wake. Separate tests cancel during link selection and immediately after a completed rotation. The five C binaries cover playback initialization, control setup, registration, device-list parsing and the pinned notification loops. They replace the network operations and force failures, stop and late completion. Sanitizers instrument the test translation units. Do not provide account details, credentials or real responses to these tests.
+
+The first real sign-in is the owner's to run. The setup form, the browser step and the paste sheet have no automated coverage. Coordinate login and device listing separately from the first console request. Confirm the local pair still works. Test a known idle, awake console first. Coordinate any standby test separately, then verify busy refusal, remote play over hotspot and Wi-Fi, disconnect, quit and return to direct play. Check telemetry for actual presentations and delivery. Never paste a sign-in address, client value or sign-in response into a terminal or chat. A failed PSN setup leaves the library's error and warning lines in `~/Library/Application Support/LumaDeck/psn-setup.log`. Treat it as a private log.
+
+### PSN sign-in check
+
+`LumaDeck --check-psn` runs without a window. It reads the saved pairing and PSN sign-in, asks PlayStation which permissions the sign-in holds, opens the notification channel and an empty PSN session, prepares the local offer a connection would post, then removes everything. The offer step asks public STUN servers for this network's outside address and is never posted. It names no console and sends no console request or wake. It cannot show whether the PS5 is reachable from the current network. `--check-psn renew` renews the sign-in first. The check also examines a link whose sign-in carried no device identifier, which Connect refuses to use. Output is masked: permission names, the library's progress lines and, on refusal, the status and descriptive headers of the same request. Run the installed, personally signed executable. Another signature makes macOS ask for Keychain access. This uses the owner's real sign-in, so run it only for the owner.
+
+### WireGuard
 
 Run `Scripts/away.sh test` for the encrypted local test, `Scripts/away.sh race` for race instrumentation and `swift test -j 4 --filter AwayTests` for synthetic imports, route choice, request budgets and aggregate privacy. Two temporary WireGuard peers exchange synthetic traffic over loopback with fresh random keys. No real router, PS5 or saved credentials participate. The full check also exercises the playback summarizer. Only a request category and bitrate enter its new stream request list.
 
 For local setup the installed app can also accept a bounded export on standard input with `--import-away`. This explicit mode only adds a new Keychain entry. It requires an existing pairing, refuses replacement, opens no connection, and exits. Never put secrets in arguments, scripts, output or Git. Use the in-app menu for replacement and removal. Keep testing data synthetic.
 
-For real play, coordinate each attempt. Verify that the router is reachable, import privately, switch the Mac to a hotspot and launch normally once. Check the matching PS5 response, rest wake, login if requested, first picture, sound, input, the path in ⌘I and automatic playback recording. Disconnect with ⇧⌘D. Separately verify local play at the home bitrate and the absence of unnecessary router access. Do not interrupt play to test network changes. Console-side encoding and real internet behavior require independent observation.
+The Build 14 loopback checks include a silent first address, both family orders, an unrelated peer, a check with no console route, a cancelled TCP dial and a full Darwin datagram queue. Run `python3 -B Experiments/Playback/test_payload.py` to check the queue model and `python3 -B Experiments/Playback/payload.py` to reproduce the [six synthetic Main10 trials](BENCHMARKS.md#synthetic-main10-payloads). The latter uses temporary files, software encoding and software decoding. It does not open a display.
+
+### Router-only check
+
+This step sends real traffic to the chosen WireGuard server. Run only with the owner's fresh peer. Never use a shared export. Revoke it at the router and generate a replacement privately. Keep all addresses, files, QR images and keys local. Use the file picker with no saved command arguments.
+
+1. Check for a global WAN IPv6 address at home. For an IPv6-only server, check that the tethered **Mac** has usable IPv6 on the external network. If either is missing, record the unmet prerequisite. An IPv4-only hotspot cannot establish this path.
+2. With LumaDeck closed, use the local preview's **Check Home Router.command** in `.build/away-preview`. The equivalent command from the project root is `open -n "$PWD/.build/away-preview/LumaDeck.app" --args --check-router`. Opening the app without this option can wake the PS5. The installed Build 13 does not support this mode.
+3. Select the fresh peer. If necessary, supply the global WAN IPv6 address or a DNS name in the optional field. The port comes from the file. Wait for an authenticated response. Select **Done** for a read-only trial. **Save Connection** is a separate explicit request to replace the saved away entry. It requires a valid local pairing and allowed console route.
+4. Record only the outcome and address family. A success proves a working WireGuard exchange from this network. A timeout can also mean a stale address, incorrect peer, blocked UDP or an unsupported server. Recheck the prerequisites and repeat once on a second independent IPv6-capable network before shelving this path. No result proves PS5 access, wake, media quality or reachability from other networks.
+
+### Coordinated console tests
+
+Coordinate each live step separately. The existing `--verify-standby` and `--verify-wake-and-quit` modes contact the PS5 over the system route. They do not validate the embedded router path. When ready to test playback, check the matching awake console first, then separately test rest and wake. Check login if requested, first picture, sound, input, the path in ⌘I and automatic playback recording. Disconnect with ⇧⌘D. Separately verify local play at the home bitrate and the absence of unnecessary router access. Do not interrupt play to test network changes. Console-side encoding and real internet behavior require independent observation.

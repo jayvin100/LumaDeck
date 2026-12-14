@@ -6,12 +6,17 @@ import Vision
 
 /// Contains only information suitable for the aggregate recorder.
 struct StreamRequest: Equatable, Encodable, Sendable {
-    enum Path: String, Encodable, Sendable { case local, tunnel, wireGuard }
+    enum Path: String, Encodable, Sendable { case local, tunnel, wireGuard, psn }
     let path: Path
     let kbps: UInt32
 
     init(route: LDRoute, metered: Bool, retryLimit: UInt32) {
-        path = route.away != 0 ? .wireGuard : route.tunnel ? .tunnel : .local
+        self.init(path: route.away != 0 ? .wireGuard : route.tunnel ? .tunnel : .local,
+                  metered: metered, retryLimit: retryLimit)
+    }
+
+    init(path: Path, metered: Bool, retryLimit: UInt32) {
+        self.path = path
         kbps = path == .local ? 40_000 : min(metered ? 12_000 : 20_000, max(8_000, retryLimit))
     }
 
@@ -20,6 +25,7 @@ struct StreamRequest: Equatable, Encodable, Sendable {
         case .local: return "Local network"
         case .tunnel: return "Private network"
         case .wireGuard: return "Away · WireGuard"
+        case .psn: return "Away · PSN"
         }
     }
 
@@ -34,7 +40,7 @@ struct StreamRequest: Equatable, Encodable, Sendable {
 }
 
 enum Away {
-    enum Problem: Error { case invalid, unreadable, unavailable, carrierShared, anotherConsole }
+    enum Problem: Error { case invalid, unreadable, unavailable, carrierShared, anotherConsole, noHandshake }
     private struct Stored: Codable {
         let mac: Data
         let configuration: Data
@@ -91,9 +97,65 @@ enum Away {
         let result = bytes.withUnsafeBytes {
             ld_away_validate($0.bindMemory(to: UInt8.self).baseAddress, $0.count, host)
         }
+        try requireValid(result)
+    }
+
+    private static func requireValid(_ result: Int32) throws {
         if result == 2 { throw Problem.unavailable }
         if result == 3 { throw Problem.carrierShared }
         guard result == 1 else { throw Problem.invalid }
+    }
+
+    // A router may export its carrier address even when it also has a global
+    // IPv6 address. Replace only the host in memory and preserve the UDP port.
+    // The Go parser still checks the entire result before any DNS lookup.
+    static func routerConfiguration(_ data: Data, override: String) throws -> Data {
+        var bytes = try configuration(data)
+        let name = override.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty {
+            guard name.utf8.count <= 253,
+                  name.utf8.allSatisfy({ (48...58).contains($0) || (65...90).contains($0) ||
+                      (97...122).contains($0) || $0 == 45 || $0 == 46 }),
+                  let text = String(data: bytes, encoding: .utf8) else { throw Problem.invalid }
+            var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+            let indices = lines.indices.filter {
+                lines[$0].prefix(while: { $0 != "=" }).trimmingCharacters(in: .whitespaces).lowercased() == "endpoint"
+            }
+            guard indices.count == 1, let i = indices.first,
+                  let value = lines[i].prefix(while: { $0 != "#" }).split(separator: "=", maxSplits: 1).last,
+                  let colon = value.lastIndex(of: ":"), colon != value.startIndex else { throw Problem.invalid }
+            let port = value[value.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            guard let number = UInt16(port), number > 0 else { throw Problem.invalid }
+            let host = name.contains(":") ? "[\(name)]" : name
+            lines[i] = "Endpoint = \(host):\(number)"
+            bytes = Data(lines.joined(separator: "\n").utf8)
+        }
+        try requireValid(bytes.withUnsafeBytes {
+            ld_router_validate($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+        })
+        return bytes
+    }
+
+    // Setup workers only. The same bounded search handles checks and playback.
+    static func authenticate(cancelled: () -> Bool, step: () -> Int32) throws -> Int32 {
+        while !cancelled() {
+            switch step() {
+            case 0: Thread.sleep(forTimeInterval: 0.025)
+            case let family where family == 4 || family == 6: return family
+            default: throw Problem.noHandshake
+            }
+        }
+        throw CancellationError()
+    }
+
+    static func checkRouter(_ bytes: Data, cancelled: () -> Bool) throws -> Int32 {
+        guard !cancelled() else { throw CancellationError() }
+        let route = bytes.withUnsafeBytes {
+            ld_router_open($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+        }
+        guard route.away != 0 else { throw Problem.unavailable }
+        defer { ld_away_close(route) }
+        return try authenticate(cancelled: cancelled) { ld_away_step(route) }
     }
 
     static func save(_ data: Data, for registration: Registration, replace: Bool) throws {
@@ -117,7 +179,7 @@ enum Away {
         guard result == errSecSuccess || result == errSecItemNotFound else { throw Problem.unreadable }
     }
 
-    static func open(for registration: Registration) throws -> LDRoute? {
+    static func open(for registration: Registration, cancelled: () -> Bool) throws -> LDRoute? {
         var request = query
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -127,11 +189,18 @@ enum Away {
         guard status == errSecSuccess, let data = result as? Data,
               let entry = try? JSONDecoder().decode(Stored.self, from: data) else { throw Problem.unreadable }
         guard entry.mac == registration.mac else { throw Problem.anotherConsole }
+        guard !cancelled() else { throw CancellationError() }
         let route = entry.configuration.withUnsafeBytes {
             ld_away_open($0.bindMemory(to: UInt8.self).baseAddress, $0.count, registration.host)
         }
         guard route.away != 0 else { throw Problem.unavailable }
-        return route
+        do {
+            _ = try authenticate(cancelled: cancelled) { ld_away_step(route) }
+            return route
+        } catch {
+            ld_away_close(route)
+            throw error
+        }
     }
 }
 
@@ -139,9 +208,28 @@ enum Away {
 /// local host can trigger one separate, authenticated route to the router.
 enum SearchStep: Equatable {
     case openAway, probeAgain, continueLocally
-    static func next(state: Int32, misses: Int, route: LDRoute, sentWake: Bool, validation: Bool) -> Self {
-        guard !validation, !sentWake, route.away == 0, state == 0 || state == -1 else { return .continueLocally }
+    // Recovery can still find the PS5 at home during a service outage.
+    // It cannot fix rejected sign-in, pairing or account details. Retries
+    // never use PSN, so a refused PSN setup waits for the next Connect.
+    static func failure(psn: PSNProblem?, fallback: String, retry: Bool) -> (message: String, retry: Bool) {
+        if let psn { return (psn.message, retry && psn == .unavailable) }
+        return (fallback, retry)
+    }
+
+    static func retryMiss(misses: Int, allowWake: Bool, route: LDRoute, sentWake: Bool) -> Bool {
+        !sentWake && (allowWake || route.away != 0) && misses < 6
+    }
+
+    static func next(state: Int32, misses: Int, route: LDRoute, sentWake: Bool, validation: Bool,
+                     allowWake: Bool, triedAway: Bool = false) -> Self {
+        guard !triedAway, !validation, !sentWake, route.away == 0, state == 0 || state == -1 else { return .continueLocally }
         if state == 0 && route.direct && misses == 0 { return .probeAgain }
+        // Give a slow local PS5 or a Mac still joining Wi-Fi the full local
+        // search budget before a saved away route can contact the console.
+        if state == 0 && (route.direct || route.index == 0) &&
+            retryMiss(misses: misses, allowWake: allowWake, route: route, sentWake: sentWake) {
+            return .continueLocally
+        }
         return .openAway
     }
 }

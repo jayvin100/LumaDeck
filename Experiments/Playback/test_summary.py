@@ -79,9 +79,12 @@ class SummaryTests(unittest.TestCase):
         row["receiveWork"]["receiver"] = dict.fromkeys(
             "frames matched repairs noParity expiries skippedPackets queueOver4ms assemblyMS queueMS pairs "
             "deliveryGaps gapsWithQueue4ms gapsWithFirstPacketGap targets rtts losses targetSum rttSum lossSum".split(), 0)
-        result = summarize([row])
-        self.assertEqual(result["streamRequests"], [dict(path="wireGuard", kbps=12000)])
-        self.assertIn("receiver", result)
+        for build in ("13", "14"):
+            result = summarize([row | {"build": build}])
+            self.assertEqual(result["streamRequests"], [dict(path="wireGuard", kbps=12000)])
+            self.assertIn("receiver", result)
+        request["path"] = "psn"
+        self.assertEqual(summarize([row | {"build": "14"}])["streamRequests"], [dict(path="psn", kbps=12000)])
         request["path"] = "unknown"
         with self.assertRaises(ValueError):
             summarize([row])

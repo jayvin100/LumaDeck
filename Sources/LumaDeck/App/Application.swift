@@ -8,6 +8,11 @@ import Network
 final class Application: NSObject, NSApplicationDelegate {
     static func main() {
         signal(SIGPIPE, SIG_IGN)
+        // No window, renderer, Connect, console request, wake or retry.
+        if case .checkPSN(let renew) = Launch(Array(CommandLine.arguments.dropFirst()), allowMeasurement: false) {
+            Task.detached { exit(await PSNCheck.run(renew: renew)) }
+            dispatchMain()
+        }
         let app = NSApplication.shared
         let delegate = Application()
         app.setActivationPolicy(.regular)
@@ -34,6 +39,10 @@ final class Application: NSObject, NSApplicationDelegate {
     private var restricted = false
     private var decoded = false
     private var pendingPair: PairCancellation?
+    private var psn: PSNAccount?
+    private var accountTask: Task<Void, Never>?
+    private var signInOffer: (attempt: UInt64, reason: Attempt.SignIn)?
+    private var lastFailure: String?
     private var awaitingLogin: UInt64?
     private var status = "Pair a console or open an offline replay."
     private var timer: Timer?
@@ -62,6 +71,15 @@ final class Application: NSObject, NSApplicationDelegate {
         let args = Array(CommandLine.arguments.dropFirst())
         guard let launch = Launch(args, allowMeasurement: ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1")
         else { Self.abortRun("Invalid launch arguments. No connection attempted.") }
+        if launch == .checkRouter {
+            // No renderer, pairing load, Connect, replay, wake or retry handlers.
+            shell.onQuit = { NSApp.terminate(nil) }
+            shell.onDisconnect = { NSApp.terminate(nil) }
+            shell.showHome("Checking the router only…", paired: false, busy: true)
+            shell.show()
+            checkRouter(standalone: true)
+            return
+        }
         if launch == .importAway {
             do {
                 guard let file = try FileHandle.standardInput.read(upToCount: 12 * 1024 * 1024 + 1),
@@ -84,7 +102,13 @@ final class Application: NSObject, NSApplicationDelegate {
         shell.onShowDiagnostics = { [weak self] in self?.updateDiagnostics(CACurrentMediaTime()) }
         if launch == .normal {
             network.start(queue: work)
+            psn = PSNAccount.provisioned()
+            shell.onPSNSignIn = { [weak self] window, action in
+                self?.updatePSN(PSNBrowser(window: window), action: action)
+            }
+            shell.onForgetPSN = { [weak self] in self?.updatePSN(nil) }
             shell.onAway = { [weak self] url in self?.updateAway(url) }
+            shell.onCheckRouter = { [weak self] in self?.checkRouter(standalone: false) }
         }
         shell.onConnect = { [weak self] in self?.connect() }
         shell.onPair = { [weak self] in self?.pair($0, $1, $2) }
@@ -201,12 +225,16 @@ final class Application: NSObject, NSApplicationDelegate {
         FileHandle.standardOutput.write(Data(("LumaDeck check · " + line + "\n").utf8))
     }
 
-    private func home(_ message: String? = nil) {
+    private func home(_ message: String? = nil, offerSignIn: Bool = false) {
         if let message { status = message }
-        shell.showHome(status, paired: registration != nil, busy: locked || machine.isBusy)
+        shell.showHome(status, paired: registration != nil, busy: locked || machine.isBusy, offerSignIn: offerSignIn)
     }
 
     private func cancelSetup() {
+        signInOffer = nil
+        accountTask?.cancel()
+        accountTask = nil
+        shell.dismissPSNSelection()
         pendingPair?.cancel()
         pendingPair = nil
         operation &+= 1
@@ -269,35 +297,155 @@ final class Application: NSObject, NSApplicationDelegate {
         }
     }
 
+    // The settings action only links. The lobby offers a separate, explicit
+    // Link and Connect confirmation after the user selects the paired PS5.
+    private func updatePSN(_ browser: PSNBrowser?, action: PSNLinkAction = .link) {
+        guard idle, !offline, !validation, let psn, let registration else { return }
+        shell.show()
+        operation &+= 1
+        let token = operation
+        locked = true
+        home(browser == nil ? "Removing PSN sign-in…" : "Waiting for PlayStation sign-in…")
+        accountTask = Task { [weak self] in
+            let message: String
+            var connectAfterLink = false
+            do {
+                if let browser {
+                    if try await !psn.configured() {
+                        guard let self, self.operation == token, let client = await self.shell.askPSNClient(),
+                              self.operation == token else { throw PSNProblem.cancelled }
+                        try await psn.configure(client)
+                    }
+                    try await psn.link(registration, present: { [weak self] url in
+                        guard self?.operation == token else { throw CancellationError() }
+                        let answer = try await browser.open(url)
+                        try Task.checkCancellation()
+                        guard self?.operation == token else { throw CancellationError() }
+                        self?.home("Checking your PS5 list…")
+                        return answer
+                    }, select: { [weak self] names in
+                        guard let self, self.operation == token,
+                              let choice = await self.shell.choosePS5(names, action: action),
+                              self.operation == token else { throw PSNProblem.cancelled }
+                        return choice
+                    })
+                    connectAfterLink = action == .linkAndConnect
+                    message = "PS5 linked. Choose Connect when you’re ready to play."
+                } else {
+                    try await psn.remove()
+                    message = "PSN sign-in removed. Local pairing is unchanged."
+                }
+            } catch is CancellationError { message = PSNProblem.cancelled.message }
+            catch PSNProblem.client {
+                // Ask for the values again on the next sign-in.
+                try? await psn.configure(nil)
+                message = PSNProblem.client.message
+            }
+            catch { message = (error as? PSNProblem ?? .unavailable).message }
+            guard let self, self.operation == token, !self.terminating else { return }
+            self.accountTask = nil
+            self.locked = false
+            if connectAfterLink, !Task.isCancelled, self.registration == registration, self.idle {
+                self.connect()
+            } else {
+                self.home(message)
+            }
+        }
+    }
+
+    private func checkRouter(standalone: Bool) {
+        guard standalone || (idle && !offline && !validation) else { return }
+        let token = operation
+        guard let selected = shell.routerExport(), operation == token, !terminating else {
+            if standalone { NSApp.terminate(nil) }
+            return
+        }
+        let cancellation = PairCancellation()
+        pendingPair = cancellation
+        locked = true
+        home("Waiting for a WireGuard handshake…")
+        work.async { [weak self] in
+            let result = Result { () -> (Data, Int32) in
+                let bytes = try Away.routerConfiguration(Away.read(selected.url), override: selected.host)
+                return (bytes, try Away.checkRouter(bytes, cancelled: { cancellation.cancelled }))
+            }
+            DispatchQueue.main.async {
+                guard let self, self.operation == token, !self.terminating else { return }
+                self.pendingPair = nil
+                let alert = NSAlert()
+                alert.addButton(withTitle: "Done")
+                switch result {
+                case let .success((bytes, family)):
+                    alert.messageText = "Router authenticated over IPv\(family)"
+                    alert.informativeText = """
+                    Your router replied from this network. The PS5 was never contacted.
+
+                    Save to replace the Away connection in Keychain for your paired PS5. Local pairing stays unchanged.
+                    """
+                    alert.addButton(withTitle: "Save Connection")
+                    if alert.runModal() == .alertSecondButtonReturn, self.operation == token {
+                        let confirmation = NSAlert()
+                        do {
+                            guard let saved = try Pairing.load() else { throw Away.Problem.invalid }
+                            try Away.save(bytes, for: saved, replace: true)
+                            confirmation.messageText = "Home connection saved"
+                        } catch Away.Problem.invalid {
+                            confirmation.messageText = "Check your pairing and the networks allowed by the export."
+                        } catch {
+                            confirmation.messageText = "Keychain couldn’t save the home connection."
+                        }
+                        confirmation.runModal()
+                    }
+                case .failure(let error):
+                    alert.messageText = "Router check unsuccessful"
+                    switch error {
+                    case Away.Problem.noHandshake:
+                        alert.informativeText = "No authenticated reply on this network. Check the address, UDP access and fresh peer. The PS5 was never contacted."
+                    case Away.Problem.carrierShared, Away.Problem.unavailable:
+                        alert.informativeText = "No usable public address. Check the router’s global IPv6 address or DNS name."
+                    default:
+                        alert.informativeText = "Check the WireGuard export and optional router address."
+                    }
+                    alert.runModal()
+                }
+                if standalone { NSApp.terminate(nil) }
+                else if self.operation == token {
+                    self.locked = false
+                    self.home("Router check finished. Your PS5 was left alone.")
+                }
+            }
+        }
+    }
+
     private func updateAway(_ url: URL?) {
         guard idle, !offline, !validation, let registration else { return }
         locked = true
         let token = operation
         home(url == nil ? "Removing home connection…" : "Checking router export…")
         work.async { [weak self] in
-            let message: String
-            do {
-                if let url {
-                    let data = try Away.read(url)
-                    try Away.save(data, for: registration, replace: true)
-                    message = "Home connection saved. Choose Connect to try your PS5."
-                } else {
-                    try Away.remove()
-                    message = "Home connection removed. Your PS5 pairing is unchanged."
-                }
-            } catch Away.Problem.unreadable {
-                message = "Keychain could not update the home connection."
-            } catch Away.Problem.carrierShared {
-                message = "Your internet provider shares this address (CGNAT). Ask for a public IPv4 address, then import a fresh router file."
-            } catch Away.Problem.unavailable {
-                message = "Your router exported a private or shared address. Check whether it has a public internet address."
-            } catch {
-                message = "Choose a WireGuard file or QR image for your home network that includes the paired PS5."
-            }
+            // Decode on the worker. A cancelled (or superseded) operation
+            // must never commit its result, even if Vision completes later.
+            let prepared = Result { try url.map { try Away.configuration(Away.read($0)) } }
             DispatchQueue.main.async {
-                guard let self, self.operation == token else { return }
+                guard let self, self.operation == token, !self.terminating else { return }
                 self.locked = false
-                self.home(message)
+                do {
+                    if let data = try prepared.get() {
+                        try Away.save(data, for: registration, replace: true)
+                        self.home("Home connection saved. Choose Connect to try your PS5.")
+                    } else {
+                        try Away.remove()
+                        self.home("Home connection removed. Your PS5 pairing is unchanged.")
+                    }
+                } catch Away.Problem.unreadable {
+                    self.home("Keychain could not update the home connection.")
+                } catch Away.Problem.carrierShared {
+                    self.home("This address is shared (CGNAT). Use Check Home Router with a fresh peer and your router’s public IPv6 address or DNS name.")
+                } catch Away.Problem.unavailable {
+                    self.home("Your router exported a private or shared address. Check whether it has a public internet address.")
+                } catch {
+                    self.home("Choose a WireGuard file or QR image for your home network that includes the paired PS5.")
+                }
             }
         }
     }
@@ -337,6 +485,9 @@ final class Application: NSObject, NSApplicationDelegate {
         for effect in machine.accept(event) {
             switch effect {
             case .start(let id, let mayWake):
+                signInOffer = nil
+                // Automatic retries keep the reason that started them.
+                if mayWake { lastFailure = nil }
                 guard let registration else { handle(.lost(id, retryable: false)); return }
                 if mayWake { retryLimit = 20_000 }
                 launchContext.stream = nil
@@ -346,15 +497,18 @@ final class Application: NSObject, NSApplicationDelegate {
                 checkTicks = 0
                 authorizedCheckQuit = false
                 let health = MediaHealth()
-                let session = Attempt(id: id, health: health, decoder: makeDecoder(health: health), validation: validation) { [weak self] notice in
+                let session = Attempt(id: id, health: health, decoder: makeDecoder(health: health),
+                                      validation: validation, psnAccount: psn) { [weak self] notice in
                     DispatchQueue.main.async { self?.receive(notice, id: id) }
                 }
                 attempt = session
                 prepareVideo { [weak self, weak session] in
                     guard let self, let session, self.attempt === session else { return }
-                    let path = self.network.currentPath
-                    session.start(registration, allowWake: mayWake, metered: path.isExpensive || path.isConstrained,
-                                  retryLimit: self.retryLimit)
+                    let monitor = self.network
+                    session.start(registration, allowWake: mayWake, metered: {
+                        let path = monitor.currentPath
+                        return path.status != .satisfied || path.isExpensive || path.isConstrained
+                    }, retryLimit: self.retryLimit)
                 }
             case .stop(let id, let rest):
                 let session = attempt
@@ -373,7 +527,9 @@ final class Application: NSObject, NSApplicationDelegate {
                     DispatchQueue.main.async { self?.stopped(id) }
                 }
             case .schedule(let id, let delay):
-                home("Connection unavailable. Retrying in \(Int(delay)) s…")
+                // Keep the reason on screen. A bare retry message hides it.
+                let reason = lastFailure ?? "Connection unavailable."
+                home(reason + " Retrying in \(Int(delay)) s…")
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.handle(.retry(id)) }
             case .exit:
                 let archive = recorder.archive
@@ -397,6 +553,15 @@ final class Application: NSObject, NSApplicationDelegate {
         handle(.stopped(id))
         if !machine.isBusy && !terminating {
             if validation { Self.abortRun("Validation stopped without an authorized quit.") }
+            // Only an explicit click can open the browser. Wait for the
+            // attempt to join, and discard any invitation cancelled by sleep.
+            if let offer = signInOffer, offer.attempt == id {
+                signInOffer = nil
+                if idle && network.currentPath.status == .satisfied {
+                    home(offer.reason.message, offerSignIn: true)
+                    return
+                }
+            }
             home()
         }
     }
@@ -455,15 +620,22 @@ final class Application: NSObject, NSApplicationDelegate {
                 Self.note("Wake requested.")
             }
             home("Waking your PS5…")
-        case .lost(let message, let retry):
+        case .lost(let message, let retry, let signIn):
             if validation { Self.note(message) }
+            if let signIn, psn != nil, !offline, !validation, !sleeping,
+               launchContext.stream == nil, network.currentPath.status == .satisfied {
+                signInOffer = (id, signIn)
+            }
             if retry, machine.isConnected, let stream = launchContext.stream, let health = attempt?.health {
                 let video = health.videoTotals()
                 retryLimit = stream.retryLimit(frames: health.receiveSnapshot.work.receiver.frames,
                                                lost: video.lost, failedRepairs: video.fecFailures)
             }
-            status = message
-            handle(.lost(id, retryable: retry && !validation))
+            // A retry only repeats the local search. Its miss must not
+            // replace the first reason. A final answer always does.
+            if lastFailure == nil || !retry { lastFailure = message }
+            status = lastFailure ?? message
+            handle(.lost(id, retryable: retry && signInOffer == nil && !validation && launchContext.stream?.path != .psn))
         case .triggers(let effects): controller.triggers(effects)
         case .rumble(let left, let right): controller.rumble(left: left, right: right)
         }

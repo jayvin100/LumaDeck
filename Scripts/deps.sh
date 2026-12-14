@@ -127,7 +127,61 @@ if [[ "$(away_digest "$src")" == "$away_before" ]]; then
   rm -rf "$stage"
   trap - EXIT
 fi
-test "$(away_digest "$src")" = "$away_after"
+# Check the complete previous manifest plus the remote implementation.
+# The additional patch applies only to the isolated, pinned export.
+psn_before=422cab3f13c60cfa786059b9880b2c4cbf5104100e862af36131f9369c5a7c13
+psn_after=e764b4b158133556c45bd87ebc4a2e504cc5d39ea138b6b8a0803d3b4dfa6310
+psn_files=("${away_files[@]}" lib/src/remote/holepunch.c)
+psn_digest() {
+  (cd "$1" && shasum -a 256 "${psn_files[@]}" | shasum -a 256 | cut -d' ' -f1)
+}
+if [[ "$(psn_digest "$src")" == "$psn_before" ]]; then
+  test "$(away_digest "$src")" = "$away_after"
+  stage="$(mktemp -d "$root/psn.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  mkdir -p "$stage/lib/include/chiaki" "$stage/lib/src/remote"
+  for path in "${psn_files[@]}"; do cp "$src/$path" "$stage/$path"; done
+  patch -s -f -d "$stage" -p1 < Scripts/psn-lifetime.patch
+  test "$(psn_digest "$stage")" = "$psn_after"
+  for path in lib/include/chiaki/session.h lib/src/{session,remote/holepunch}.c; do mv "$stage/$path" "$src/$path"; done
+  rm -rf "$stage"
+  trap - EXIT
+fi
+# Check the PS5 list before a device can be bound or requested. Build 14
+# exports with the earlier lifetime patch can update from their cached digest.
+psn_files+=(lib/include/chiaki/remote/holepunch.h)
+devices_before=b5ce03d9b8c5b77ecf2efb97a479f5c229d0bd7148db7d7f7d6888cae5e86301
+devices_after=b45c3681df6b9f8fe373195d246a4e222a60cf396390b1d465d5c1bd147749f2
+if [[ "$(psn_digest "$src")" == "$devices_before" ]]; then
+  stage="$(mktemp -d "$root/devices.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  mkdir -p "$stage/lib/include/chiaki/remote" "$stage/lib/src/remote"
+  for path in "${psn_files[@]}"; do cp "$src/$path" "$stage/$path"; done
+  patch -s -f -d "$stage" -p1 < Scripts/psn-devices.patch
+  test "$(psn_digest "$stage")" = "$devices_after"
+  for path in lib/include/chiaki/{session,remote/holepunch}.h lib/src/{session,remote/holepunch}.c; do
+    mv "$stage/$path" "$src/$path"
+  done
+  rm -rf "$stage"
+  trap - EXIT
+fi
+# LumaDeck 2026-12-14. Check the same four-file update from a known
+# device-patched input on both clean builds and existing Build 14 caches.
+control_after=6236697248a47795858b56d95608e8651834cacd2aae2c83c3c2454a970a6939
+if [[ "$(psn_digest "$src")" == "$devices_after" ]]; then
+  stage="$(mktemp -d "$root/control.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  mkdir -p "$stage/lib/include/chiaki/remote" "$stage/lib/src/remote"
+  for path in "${psn_files[@]}"; do cp "$src/$path" "$stage/$path"; done
+  patch -s -f -d "$stage" -p1 < Scripts/psn-control.patch
+  test "$(psn_digest "$stage")" = "$control_after"
+  for path in lib/include/chiaki/remote/holepunch.h lib/src/{session,takion,remote/holepunch}.c; do
+    mv "$stage/$path" "$src/$path"
+  done
+  rm -rf "$stage"
+  trap - EXIT
+fi
+test "$(psn_digest "$src")" = "$control_after"
 Scripts/away.sh
 if [[ ! -x "$root/python/bin/python3" ]]; then python3 -m venv "$root/python"; fi
 py="$root/python/bin/python3"

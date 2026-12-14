@@ -19,8 +19,8 @@ SIZE = 3024 * 1701 * 3 * 2
 
 def encode(work):
     rate = os.environ.get("LUMADECK_REFERENCE_RATE", "40M")
-    if rate not in ("40M", "10M"):
-        raise ValueError("Expected the 40M reference or the 10M stress input")
+    if rate not in ("40M", "20M", "12M", "10M"):
+        raise ValueError("Expected a 40M, 20M, 12M or 10M reference")
     # Keep the low-delay GOP, colorimetry, HDR metadata and AUDs of Scripts/fixture.py.
     params = ("pools=none:frame-threads=1:wpp=0:bframes=0:aud=1:repeat-headers=1:info=0:"
               "open-gop=0:keyint=60:scenecut=0:rc-lookahead=0:log-level=error:"

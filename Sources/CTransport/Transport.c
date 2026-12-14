@@ -1,6 +1,7 @@
-// All libchiaki objects stay behind this ABI. Public calls are serialized on the
-// app's worker. Callbacks run on libchiaki threads and borrow their arguments
-// only for the duration of the call. Never synchronously reenter from a callback.
+// All libchiaki objects stay behind this ABI. Calls for a session run on
+// the app's worker except for the explicit PSN setup interrupt. Callbacks
+// borrow their arguments only for the duration of the call. Never
+// synchronously reenter a session from a libchiaki media callback.
 #define __STDC_WANT_LIB_EXT1__ 1
 #include "CTransport.h"
 #include "libaway.h"
@@ -21,6 +22,7 @@
 #include <chiaki/opusdecoder.h>
 #include <chiaki/session.h>
 #include <chiaki/thread.h>
+#include "PSNConnection.h"
 
 static pthread_once_t initialization = PTHREAD_ONCE_INIT;
 static bool initialized;
@@ -36,6 +38,7 @@ static void prioritize_playback(ChiakiThreadName name, void *unused) {
 
 static void initialize(void) {
     chiaki_log_init(&silent, 0, NULL, NULL);
+    chiaki_log_init(&psn_log, CHIAKI_LOG_ERROR | CHIAKI_LOG_WARNING | CHIAKI_LOG_INFO, psn_log_line, NULL);
     initialized = chiaki_lib_init() == CHIAKI_ERR_SUCCESS;
     if (initialized) chiaki_thread_set_affinity_cb(prioritize_playback, NULL);
 }
@@ -109,6 +112,18 @@ LDRoute ld_away_open(const uint8_t *file, size_t size, const char *host) {
     if (!ld_valid_host(host)) return (LDRoute){0};
     uintptr_t handle = ldwg_open((uint8_t *)file, size, (char *)host, 0);
     return (LDRoute){ .tunnel = handle != 0, .away = handle };
+}
+
+int ld_router_validate(const uint8_t *file, size_t size) {
+    return (int)ldwg_open((uint8_t *)file, size, NULL, 1);
+}
+
+LDRoute ld_router_open(const uint8_t *file, size_t size) {
+    return (LDRoute){ .away = ldwg_open((uint8_t *)file, size, NULL, 0) };
+}
+
+int ld_away_step(LDRoute route) {
+    return route.away ? ldwg_step(route.away) : -1;
 }
 
 void ld_away_close(LDRoute route) {
@@ -296,6 +311,7 @@ struct LDSession {
     bool produced_pcm; // only the serialized Opus decoder callbacks
     LDCallbacks cb;
     atomic_int phase;
+    PSNSetup psn;
 };
 
 static bool retryable(ChiakiQuitReason reason) {
@@ -321,11 +337,16 @@ static void event_received(ChiakiEvent *event, void *context) {
     switch (event->type) {
         case CHIAKI_EVENT_CONNECTED:
             if (!atomic_compare_exchange_strong(&s->phase, &expected, Connected)) return;
+            atomic_store(&psn_log_open, false);
             status = 1;
             break;
         case CHIAKI_EVENT_QUIT:
             if (atomic_exchange(&s->phase, Ended) == Ended) return;
-            status = retryable(event->quit.reason) ? 2 : 3;
+            // A new PSN connection can wake the console. Require an explicit
+            // Connect after a remote quit, even for a transient error.
+            if (s->stream.holepunch_session) psn_step("session", (int)event->quit.reason);
+            if (s->stream.ld_psn_rejected_console) status = 7;
+            else status = !s->stream.holepunch_session && retryable(event->quit.reason) ? 2 : 3;
             break;
         case CHIAKI_EVENT_LOGIN_PIN_REQUEST:
             if (!atomic_compare_exchange_strong(&s->phase, &expected, AwaitingPIN)) return;
@@ -422,24 +443,29 @@ static void destroy(LDSession *s) {
     free(s);
 }
 
-LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16, LDRoute route, uint32_t kbps, LDCallbacks callbacks) {
-    if (!ld_valid_host(host) || !registration_value(reg16, NULL) || !key16 ||
-        !callbacks.event || !callbacks.video || kbps < 8000 || kbps > 40000 ||
-        !still_routed(host, route) || !ready()) return NULL;
-    LDSession *s = calloc(1, sizeof(*s));
-    if (!s) return NULL;
-    s->cb = callbacks;
-    atomic_init(&s->phase, Connecting);
-    ChiakiConnectInfo info = {
-        .ps5 = true, .host = host, .enable_dualsense = true,
+static ChiakiConnectInfo playback_profile(uint32_t kbps) {
+    return (ChiakiConnectInfo){
+        .ps5 = true, .enable_dualsense = true,
         .enable_idr_on_fec_failure = true, .packet_loss_max = 1.0,
         .video_profile = { .width = 1920, .height = 1080, .max_fps = 60,
                            .bitrate = kbps, .codec = CHIAKI_CODEC_H265_HDR }
     };
-    memcpy(info.regist_key, reg16, sizeof(info.regist_key));
-    memcpy(info.morning, key16, sizeof(info.morning));
-    ChiakiErrorCode err = chiaki_session_init(&s->stream, &info, &silent);
-    wipe(&info, sizeof(info));
+}
+
+// Consume the connection info. The pinned session initializer also owns
+// any supplied rendezvous handle on failure. No network worker starts here.
+static LDSession *prepare_playback(ChiakiConnectInfo *info, uintptr_t away, LDCallbacks callbacks) {
+    LDSession *s = calloc(1, sizeof(*s));
+    if (!s) {
+        if (info->holepunch_session) chiaki_holepunch_session_fini(info->holepunch_session);
+        wipe(info, sizeof(*info));
+        return NULL;
+    }
+    s->cb = callbacks;
+    atomic_init(&s->phase, Connecting);
+    atomic_init(&s->psn.state, PSNReady);
+    ChiakiErrorCode err = chiaki_session_init(&s->stream, info, &silent);
+    wipe(info, sizeof(*info));
     if (err != CHIAKI_ERR_SUCCESS) {
         wipe(s, sizeof(*s));
         free(s);
@@ -449,8 +475,8 @@ LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16
     ChiakiCtrlDisplaySink display = { .user = s, .cantdisplay_cb = display_restriction };
     chiaki_session_ctrl_set_display_sink(&s->stream, &display);
     ChiakiAudioSink sink = { .user = s, .header_cb = encoded_header, .frame_cb = encoded_frame };
-    if (route.away) {
-        s->stream.ld_remote = route.away;
+    if (away) {
+        s->stream.ld_remote = away;
         s->stream.ld_dial = ldwg_dial;
     }
     chiaki_opus_decoder_init(&s->opus, &silent);
@@ -459,6 +485,151 @@ LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16
     chiaki_session_set_audio_sink(&s->stream, &sink);
     chiaki_session_set_event_cb(&s->stream, event_received, s);
     chiaki_session_set_video_sample_cb(&s->stream, video_received, s);
+    return s;
+}
+
+bool ld_psn_device_id(char *buffer, size_t capacity) {
+    if (!buffer || !capacity) return false;
+    buffer[0] = 0;
+    if (capacity < CHIAKI_DUID_STR_SIZE || !ready()) return false;
+    char value[CHIAKI_DUID_STR_SIZE] = {0};
+    size_t size = sizeof(value);
+    // The pinned generator adds the characters written to its starting
+    // size. Check the actual terminated string instead of trusting that sum.
+    bool ok = chiaki_holepunch_generate_client_device_uid(value, &size) == CHIAKI_ERR_SUCCESS &&
+              !value[sizeof(value) - 1] && strspn(value, "0123456789abcdefABCDEF") == sizeof(value) - 1;
+    if (ok) memcpy(buffer, value, sizeof(value));
+    wipe(value, sizeof(value));
+    return ok;
+}
+
+bool ld_psn_devices(const char *grant, void *context, LDPSNDevice device, LDPSNLookup lookup) {
+    if (!device || !lookup.cancelled || lookup.cancelled(lookup.context) ||
+        !psn_valid_grant(grant) || !ready()) return false;
+    ChiakiHolepunchDeviceInfo *list = NULL;
+    size_t count = 0;
+    ChiakiErrorCode status = chiaki_ld_list_devices(grant, CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS5,
+                                                    &list, &count, &psn_log, lookup.context, lookup.cancelled);
+    if (status != CHIAKI_ERR_SUCCESS) psn_step("console list", (int)status);
+    bool valid = status == CHIAKI_ERR_SUCCESS && !lookup.cancelled(lookup.context) && psn_valid_list(list, count);
+    if (valid) {
+        for (size_t i = 0; i < count; ++i) {
+            if (!list[i].remoteplay_enabled) continue;
+            // libchiaki's fixed-width name may be missing its final NUL.
+            char name[sizeof(list[i].device_name) + 1] = {0};
+            memcpy(name, list[i].device_name, sizeof(list[i].device_name));
+            device(context, list[i].device_uid, name);
+            wipe(name, sizeof(name));
+        }
+    }
+    if (list) {
+        if (status == CHIAKI_ERR_SUCCESS && count <= PSNDeviceLimit) wipe(list, count * sizeof(*list));
+        chiaki_holepunch_free_device_list(&list);
+    }
+    return valid;
+}
+
+typedef struct { const uint8_t *uid; bool found; } PSNSelection;
+
+static void psn_select(void *context, const uint8_t *uid, const char *name) {
+    (void)name;
+    PSNSelection *selection = context;
+    if (!memcmp(selection->uid, uid, 32)) selection->found = true;
+}
+
+LDSession *ld_psn_prepare(const char *grant, const uint8_t *currentMAC6, const uint8_t *boundMAC6,
+                          const uint8_t *account8, const uint8_t *boundAccount8, const uint8_t *boundUID32,
+                          uint32_t kbps, LDCallbacks callbacks, LDPSNLookup lookup) {
+    psn_log_begin();
+    if (!callbacks.event || !callbacks.video || kbps < 8000 || kbps > 40000 ||
+        !psn_matches_pair(currentMAC6, boundMAC6, account8, boundAccount8, boundUID32)) {
+        psn_step("link check", 0);
+        return NULL;
+    }
+    PSNSelection selection = { .uid = boundUID32 };
+    if (!ld_psn_devices(grant, &selection, psn_select, lookup) || !selection.found) {
+        psn_step(selection.found ? "console list" : "linked console lookup", 0);
+        return NULL;
+    }
+    ChiakiConnectInfo info = playback_profile(kbps);
+    info.holepunch_session = chiaki_holepunch_session_init(grant, &psn_log);
+    if (!info.holepunch_session) { psn_step("session allocation", 0); return NULL; }
+    memcpy(info.psn_account_id, account8, sizeof(info.psn_account_id));
+    LDSession *s = prepare_playback(&info, 0, callbacks);
+    if (!s) psn_step("playback setup", 0);
+    if (s) {
+        memcpy(s->stream.ld_psn_expected_mac, currentMAC6, sizeof(s->stream.ld_psn_expected_mac));
+        memcpy(s->psn.uid, boundUID32, sizeof(s->psn.uid));
+    }
+    return s;
+}
+
+int ld_psn_check(const char *grant, int *network) {
+    if (network) *network = -1;
+    psn_log_begin();
+    if (!psn_valid_grant(grant) || !ready()) { psn_step("check input", 0); return -1; }
+    ChiakiHolepunchSession handle = chiaki_holepunch_session_init(grant, &psn_log);
+    if (!handle) { psn_step("session allocation", 0); return -1; }
+    psn_guess_ports(handle);
+    ChiakiErrorCode err = chiaki_holepunch_session_create(handle);
+    psn_step(err == CHIAKI_ERR_SUCCESS ? "check passed, session create" : "session create", (int)err);
+    if (err == CHIAKI_ERR_SUCCESS) {
+        // The same local step as a connection: public address lookups and a
+        // local socket. The offer is never posted, so nobody receives it.
+        ChiakiErrorCode offer = holepunch_session_create_offer(handle);
+        psn_step(offer == CHIAKI_ERR_SUCCESS ? "check passed, offer" : "offer", (int)offer);
+        if (network) *network = (int)offer;
+    }
+    // Removes the empty PSN session and joins the notification worker.
+    chiaki_holepunch_session_fini(handle);
+    return (int)err;
+}
+
+size_t ld_psn_report(char *buffer, size_t capacity) {
+    if (!buffer || !capacity) return 0;
+    pthread_mutex_lock(&psn_log_lock);
+    size_t count = psn_log_used < capacity - 1 ? psn_log_used : capacity - 1;
+    memcpy(buffer, psn_log_text, count);
+    buffer[count] = 0;
+    pthread_mutex_unlock(&psn_log_lock);
+    return count;
+}
+
+bool ld_psn_start(LDSession *s, void *context, LDPSNGate mayRequest, bool *consoleRequested) {
+    if (!consoleRequested) return false;
+    *consoleRequested = false;
+    if (!s || !s->stream.holepunch_session) return false;
+    *consoleRequested = s->psn.requested;
+    int expected = PSNReady;
+    if (!atomic_compare_exchange_strong(&s->psn.state, &expected, PSNPreparing)) return false;
+    bool started = psn_connect(&s->psn, &s->stream, context, mayRequest);
+    *consoleRequested = s->psn.requested;
+    return atomic_exchange(&s->psn.state, PSNFinished) != PSNCancelled && started;
+}
+
+void ld_psn_cancel(LDSession *s) {
+    if (!s || !s->stream.holepunch_session) return;
+    int state = atomic_load(&s->psn.state);
+    do {
+        if (state == PSNCancelled || state == PSNFinished) return;
+    } while (!atomic_compare_exchange_weak(&s->psn.state, &state, PSNCancelled));
+    // A worker created concurrently can emit Connected before start returns.
+    // Retire its callbacks and any permission to request rest immediately.
+    atomic_store(&s->phase, Ended);
+    if (state != PSNReady)
+        chiaki_holepunch_main_thread_cancel(s->stream.holepunch_session, true);
+}
+
+LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16, LDRoute route, uint32_t kbps, LDCallbacks callbacks) {
+    if (!ld_valid_host(host) || !registration_value(reg16, NULL) || !key16 ||
+        !callbacks.event || !callbacks.video || kbps < 8000 || kbps > 40000 ||
+        !still_routed(host, route) || !ready()) return NULL;
+    ChiakiConnectInfo info = playback_profile(kbps);
+    info.host = host;
+    memcpy(info.regist_key, reg16, sizeof(info.regist_key));
+    memcpy(info.morning, key16, sizeof(info.morning));
+    LDSession *s = prepare_playback(&info, route.away, callbacks);
+    if (!s) return NULL;
     if (chiaki_session_start(&s->stream) != CHIAKI_ERR_SUCCESS) {
         destroy(s);
         return NULL;
@@ -499,12 +670,21 @@ void ld_login(LDSession *s, const char *pin) {
         chiaki_session_set_login_pin(&s->stream, (const uint8_t *)pin, 4);
 }
 
-void ld_stop(LDSession *s, bool requestRest) {
-    if (!s) return;
+bool ld_stop(LDSession *s, bool requestRest) {
+    if (!s) return false;
     int previous = atomic_exchange(&s->phase, Ended);
+    if (s->stream.holepunch_session && !s->psn.worker_started) {
+        destroy(s);
+        return false;
+    }
+    // A pending private TCP dial can hold a libchiaki mutex. Interrupt only
+    // connection establishment. Existing control and media pumps outlive join.
+    if (s->stream.ld_remote) ldwg_cancel_dials(s->stream.ld_remote);
     // Upstream ctrl drains queued messages before processing a normal stop.
     if (requestRest && previous == Connected) chiaki_session_goto_bed(&s->stream);
     chiaki_session_stop(&s->stream);
     chiaki_session_join(&s->stream);
+    bool rejected = s->stream.ld_psn_rejected_console;
     destroy(s);
+    return rejected;
 }

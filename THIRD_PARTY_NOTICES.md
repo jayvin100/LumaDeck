@@ -12,6 +12,12 @@ The [transport patch](Scripts/transport-feedback.patch) of 2026-12-13 changes `l
 
 The [receive timing patch](Scripts/receive-timing.patch) of 2026-12-13 adds a private header and instruments the isolated copies of `lib/src/takion.c`, `streamconnection.c` and `videoreceiver.c`. It measures time in the receive queue, time to assemble a delivered picture, recovery outcomes and available connection quality fields. It does not change packet ordering, recovery or congestion policy.
 
+The [PSN lifecycle patch](Scripts/psn-lifetime.patch) of 2026-12-14 changes the private copies of `lib/include/chiaki/session.h`, `lib/src/session.c` and `lib/src/remote/holepunch.c`. It checks the paired console during remote registration, handles worker and data setup failures, releases the state mutex during registration join and data negotiation, and signals stop during data setup. It tracks pending discovery joins, clears a failed gateway allocation and frees the PSN session and its stop mutex at finalization. The native app has no live PSN sign-in.
+
+The [PSN device patch](Scripts/psn-devices.patch) of 2026-12-14 modifies those three files and `lib/include/chiaki/remote/holepunch.h`. It adds a cancellable PS5 query, bounds list and field sizes, checks device identities, distinguishes a confirmed registration mismatch and updates allocation and authorization-header cleanup. [Scripts/deps.sh](Scripts/deps.sh) checks the combined source digests. The [native control bridge](Sources/CTransport/PSNConnection.h) follows the order of operations used by chiaki-ng. No Qt login implementation or application credential is included.
+
+The [PSN control patch](Scripts/psn-control.patch) of 2026-12-14 modifies the private copies of `lib/src/session.c`, `lib/src/takion.c`, `lib/src/remote/holepunch.c` and `lib/include/chiaki/remote/holepunch.h`. It adapts changes proposed in chiaki-ng [#900](https://github.com/chiaki-ng/chiaki-ng/pull/900), [#901](https://github.com/chiaki-ng/chiaki-ng/pull/901) and [#950](https://github.com/chiaki-ng/chiaki-ng/pull/950) under the existing libchiaki license. It balances notification locks, releases pending offers and unclaimed sockets, initializes event cleanup earlier, propagates identity errors, handles longer UTF-8 labels and skips diagnostic session requests for a silent logger. The upstream revision remains pinned.
+
 The parent commit selects these submodules. Exact Git objects take precedence over release labels.
 
 | Dependency | Source revision | Authors and terms |
@@ -38,6 +44,8 @@ The protobuf compiler and Python protobuf package generate build inputs. FFmpeg 
 The 2026-12-14 [connection patch](Scripts/away.patch) adds optional per-session socket creation to the isolated libchiaki session and Takion headers and session, control, Senkusha, stream connection and Takion sources. The default transport stays available for local play.
 
 The statically linked [Away](Away) transport uses [wireguard-go](https://git.zx2c4.com/wireguard-go/) at b3bc704ef0ee, © 2017–2025 WireGuard LLC, [MIT](Licenses/wireguard-go.txt), with [gVisor](https://gvisor.dev/) at 39ed1f5ac29c, © The gVisor Authors, [Apache 2.0](Licenses/gvisor.txt). It also includes Google [BTree](Licenses/btree.txt) v1.1.2. The [Go runtime and standard library](Licenses/go.txt) use Go 1.26.12, [patents](Licenses/go-patents.txt). Additional Go components are [crypto](Licenses/go-crypto.txt), [net](Licenses/go-net.txt), [sys](Licenses/go-sys.txt) and [time](Licenses/go-time.txt). See [module versions](Away/go.mod) and [checksums](Away/go.sum). No system VPN or driver is installed.
+
+The 2026-12-14 [build addition](Scripts/wireguard-status.go) adds a handshake completion check to the pinned wireguard-go device package. The upstream module cache is unchanged.
 
 ## Neural upscaling
 

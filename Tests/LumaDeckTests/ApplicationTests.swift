@@ -41,11 +41,14 @@ final class ApplicationTests: XCTestCase {
         XCTAssertEqual(Launch(["--offline"], allowMeasurement: false), .offline)
         XCTAssertEqual(Launch(["--verify-standby"], allowMeasurement: false), .standby)
         XCTAssertEqual(Launch(["--verify-wake-and-quit"], allowMeasurement: false), .wakeCheck)
+        XCTAssertEqual(Launch(["--check-psn"], allowMeasurement: false), .checkPSN(renew: false))
+        XCTAssertEqual(Launch(["--check-psn", "renew"], allowMeasurement: false), .checkPSN(renew: true))
         XCTAssertEqual(Launch(["--smoke", "test", "Playback"], allowMeasurement: false),
                        .replay("test", measure: false))
         let bench = ["--measure", "test", "Playback"]
         XCTAssertEqual(Launch(bench, allowMeasurement: true), .replay("test", measure: true))
         for bad in [["--verify-standby", "extra"], ["--offline", "--verify-wake-and-quit"],
+                    ["--check-psn", "extra"], ["--check-psn", "renew", "extra"],
                     ["--verify-wake"], ["--smoke", "test", "Adaptive"], ["--unknown"], bench,
                     ["--smoke", "test", "Spatial"], ["--smoke", "test", "Advanced"],
                     ["--smoke", "test", "Direct"]] {

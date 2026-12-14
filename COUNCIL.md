@@ -165,3 +165,69 @@ All four located the largest observed change after GPU completion. The recurring
 | Opus 5.5 | Keep baseline UI quiet, measure the post-GPU change and repeat reference scoring near the observed bitrate | Keep immediate presentation and existing manual controls. Use automatic recording for baseline. Added a 10M reference encode. |
 
 The direct callback tests outweighed recommendations to ship the large-pull cap unchanged. A recurring password prompt is unclassified. Time buckets and console prompt counts give clues without probing or migrating registration. No loss cap, rate change, early packet release, forced refresh, automatic fullscreen reset, alternative model or clock correction was enabled. See [evidence and limits](BENCHMARKS.md#build-12).
+
+## Build 13 review · 2026-12-14
+
+Four fresh independent reviewers received the same full brief and Git revision `30f6580b5a16d9a50421ba2b085b147efd1dd0d0` at extra-high reasoning. They reviewed the installed baseline. The Build 14 implementation and tests below came afterward. All four prioritized an external, authenticated IPv6 router check. None verified a reliable way to play from IPv4-only travel networks under the current constraints. See [routing evidence and conditions for revisiting each path](DECISIONS.md#build-14--reachability-before-console-access).
+
+| Reviewer | Main challenge to the baseline | Follow-up |
+| --- | --- | --- |
+| Google Gemini 4 Neon | A travelling client cannot replace a home gateway. Test the router separately, handle endpoint choice, cancellation and packet bursts. | Kept the router test independent of pairing. Checked the private socket queue and isolated cancellation of pending dials. |
+| Claude Opus 5.5 | Two missed probes can terminate home startup. Restore the full local budget before switching. Check the actual presentation path and packed PQ output. | Preserved seven local opportunities if away setup fails. Recheck direct after authentication. Keep packed PQ as a lab proposal. |
+| Claude Fable 5.2 | The launch route can become stale and the tunnel may conceal fragmentation. Attribute post-GPU time before changing the renderer. | Refresh the pre-wake route and preserve home quality on a matching direct response. Defer MTU and composition changes until measured. |
+| GPT-6.3 Astra | Separate authenticated reachability from discovery. Preserve early fallback, guard delayed configuration writes and compare actual displays. | Guard import and removal at commit time, test cancellation and fail closed on conflicting launch modes. |
+
+### Findings verified against the baseline
+
+- **Home startup.** Compare `d38ff38:Sources/LumaDeck/Session/Attempt.swift` with `30f6580:Sources/LumaDeck/Session/Attempt.swift` lines 87–115 and `Session/Away.swift` lines 142–146. An absent saved entry could end an on-link launch after two misses, or immediately with no usable route. The reviewers differed about delaying the first away attempt. An early lookup preserves travel startup, while resuming the remaining local budget and refreshing the route handles Wi-Fi joining. The tests exercise policy decisions. Actual timing during Wi-Fi association is unmeasured.
+- **Router status.** The original `Away/transport.go` took the first eligible DNS result and could proceed after a UDP send without learning whether the peer answered. The candidate tries both families serially and requires the fresh device's completed handshake. Synthetic silent-first, wrong-peer and encrypted successes are in the [test record](BENCHMARKS.md#build-14-offline-checks).
+- **Bursts and stop.** The original datagram pump ended both directions on any write error. A full queue on this Mac returned `ENOBUFS`. A pending TCP connection could hold up libchiaki while waiting for its dial timeout. Cancel the dial separately and preserve established pumps for orderly shutdown. A full libchiaki session through the router remains untested.
+- **Import and metering.** Build 13 could modify Keychain before checking whether an asynchronous import was superseded. The candidate checks the operation first. Sample the network path at stream request time and conservatively budget an undetermined tunnel path. Real Keychain prompts and hotspot classification remain untested.
+- **Open mechanisms.** The transport exchanged 1,420-byte payloads with a 1,380-byte virtual MTU. That leaves real path fragmentation, the negotiated media size, inner UDP queue loss and wake delivery unresolved. Do not discard large datagrams or change MTU based only on a loopback echo.
+
+### Next presentation and quality tests
+
+In the [Build 12 baseline](BENCHMARKS.md#build-12-live-baseline), GPU work averaged 6.83 ms and the following wait averaged 11.24 ms. First compare the production fullscreen hierarchy and a sole opaque Metal surface with identical pixels, balanced order, arrival phases and real presentation callbacks. A change in delay alone cannot identify the compositor mode. Check delivered fraction, the 25 ms deadline over all inputs, replacements and spacing before advancing. Test packed PQ separately only after readback agrees within one PQ code across darks, highlights and color. Time the bit-exact Strips renderer and isolated full-width matrix work under the same gate. No display trial, packed output, renderer switch or 2× claim follows from this review.
+
+## PSN review
+
+2026-12-14. Four fresh reviewers at extra-high reasoning received the same full brief, frozen LumaDeck tree `302e805d` based on `30f6580`, PS5 Remote `da5495ea` and upstream `f30da0aa`. This review supersedes the earlier identification of the working client as Sony RemotePlay. The [PS5 Remote comparison](Experiments/PSN/README.md) records the trace and source locations. The additional tests and library changes came after review.
+
+| Reviewer | Main finding | Verification and response |
+| --- | --- | --- |
+| Google Neon | A failed RUDP initialization or data offer can fall through because the upstream stop check exits only when cancellation is pending. Data negotiation holds the session mutex. | Verified in the pinned session source at lines 435–458 and 569–595. Fail both setup errors and allow stop during blocked data setup. Tested both failures and late completions after stop. |
+| Claude Opus 5.5 | The installed executable matches the packaged PS5 Remote app except for signing differences. A PSN console request can wake before registration. | Compared the complete executable prefix up to the code signature. Enforce a previously chosen device before the request, then check the returned console identity before adopting the registration. |
+| Claude Fable 5.2 | Initializer tests miss the blocking worker. PSN recovery cannot safely repeat the original wake-capable request. | Exercised stop and join on a running libchiaki session thread with network functions replaced. In the lab, reject validation, no-wake recovery, busy state, a previous wake and a new local answer. |
+| GPT-6.3 Astra | A registration timeout can join while holding the mutex needed by a terminal callback. The remote handle and stop mutex outlive finalization. | Checked the registration and cleanup paths. Release the mutex around join, check worker creation, and destroy the remote allocation after cleanup. The offline test forces a late callback and checks the allocation with AddressSanitizer. |
+
+**Consensus.** PS5 Remote and LumaDeck share the core PSN transport. An authorized connection can feed the same C callbacks without changing native video, audio or input. The GUI's sign-in and renewal rely on a third-party application secret. Neither the protocol source nor the local registration grants LumaDeck service access. No reviewer found a documented independent login and renewal flow, or an existing supported way to hand the live session to a different player. Preserve the installed PS5 Remote app and its saved sign-in.
+
+**Superseded on 2026-12-14.** The owner later chose chiaki-ng's sign-in flow with client values entered in the app. See the [decision](DECISIONS.md#psn-sign-in--2026-12-14).
+
+**Differences resolved.** The executable comparison identifies the packaged build with high confidence. It cannot prove a clean source tree at link time. The owner reports working PSN play. That makes PS5 Remote the relevant connectivity baseline, but the screenshot and executable do not establish the exact route or coverage on other hotspots. A helper or an in-process port of the player into PS5 Remote would still depend on its login. The implementation uses PS5 Remote's actual order of initialization, then control setup, then session-thread registration and data setup. The lab leaves the live route disabled. See [offline results and open questions](BENCHMARKS.md#psn-control-sequence).
+
+### Native sign-in follow-up
+
+After the four-model review, an independent read of the integrated source at `18cf5f1` raised four issues. All four were checked against the implementation. The [offline tests](BENCHMARKS.md#psn-sign-in-and-connect) cover the changes.
+
+- Keep a confirmed registration mismatch distinct from a connection timeout. Retire only the offending link after join, including a mismatch racing stop. Require a new selection before requesting that console again.
+- Make device listing cancellable before a native session exists. Check the stop flag during transfer and after the result. Test both sign-in and setup boundaries without a service call.
+- Preserve a rotated refresh grant during a temporary profile outage. Still require an account match before handing off any access.
+- A router fallback failure must preserve the PSN sign-in suggestion. A successful fallback may proceed.
+
+The review did not issue or validate application access. The independent sources above cannot establish PlayStation's support for the native-client exchange.
+
+## PS5 Remote sign-in review
+
+2026-12-14. Four new reviewers independently received the same scope at extra-high reasoning. The frozen inputs were LumaDeck `253ae70a`, PS5 Remote `da5495ea`, pinned chiaki-ng `f30da0aa` and the [public source snapshot](https://github.com/chiaki-ng/chiaki-ng/tree/43728af2e639fecb8a7af1cd68c29820a40de973). All four found that LumaDeck can use the existing libchiaki transport. None identified a documented registration method or supported handoff that would give LumaDeck independent PSN Remote Play authorization.
+
+| Reviewer | Finding and verification |
+| --- | --- |
+| Google Neon | The real notification loops can return with a lock held, unlock twice or retain offer resources. The [new harness](Experiments/PSN/lifecycle.c) reproduced these paths and a console identity error that could return success. The pinned patch covers them. |
+| Claude Opus 5.5 | Two direct misses could select PSN on a slow home network. The injected PS5 answering on probe four originally got a 12 Mb/s PSN request. With the revised budget it gets a 40 Mb/s local request. Byte-limited labels now allow up to 128 UTF-8 bytes. |
+| Claude Fable 5.2 | Temporary service failures could suppress all local recovery. The route decision now allows wake-disabled recovery on temporary failure and preserves a terminal result after a console request. The lobby offers a passive action after a completed search. |
+| GPT-6.3 Astra | A late cancellation could discard a completed rotation. The test reproduced a lost replacement. Commit the replacement only to the original, still-current record before honoring cancellation. A removed record stays removed. |
+
+**Disagreements checked.** The GUI contains both an embedded view and an external browser. The [macOS dialog](Experiments/PSN/README.md#connection-sequence) and the owner's description identify the external browser and manual return in this case. The PS5 Remote source also has a conditional PSN auto-connect timer at `qmlbackend.cpp` lines 433–450. The owner's preferences were never inspected. Whether the timer actually fired remains unknown. A player launcher or login broker would fail the owner's standalone requirement. Settings links only. An explicit **Link and Connect** confirmation in the lobby can start a fresh attempt.
+
+At review time the URL shape, PKCE, host restrictions, self-profile endpoint and renewal in the [native client](Sources/LumaDeck/PSN/Authorization.swift) were assumptions pending an issued contract. The client was later rewritten to chiaki-ng's flow. See the [decision](DECISIONS.md#psn-sign-in--2026-12-14). No request to PlayStation tested either version. No private service policy can be inferred from public documentation alone. See the [test boundaries](BENCHMARKS.md#native-psn-setup-and-cancellation).

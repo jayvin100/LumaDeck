@@ -17,3 +17,17 @@ The two-second scene pans over a wind farm at dusk, then cuts to a dark reverse 
 The shader evaluates the scene on the 3024×1701 display grid in linear BT.2020, with distance-based edge coverage for fine geometry and a 1000 cd/m² component ceiling. Both outputs start from these same floating-point pixels. The RGB reference applies ST 2084 directly and rounds to 10-bit codes. For the video input the shader integrates each source pixel box in linear light using exact integer overlap weights at the 63:40 ratio on both axes. It then applies PQ, computes Y′CbCr and filters chroma horizontally with weights 1:2:1 at even luma columns and vertically with equal weights across each pair of rows. Left-edge sampling replicates the first column. Quantization follows chroma filtering. The HDR10 mastering and content-light tags duplicate the fixture's constants.
 
 Errors against the high-resolution images include downsampling, chroma loss, quantization, encoding and reconstruction. The reference is independent of any neural teacher. This single procedural scene uses box filtering and stylized geometry. It cannot establish quality on gameplay, emulate console rate control, or establish a perceptual ranking. The default sampling interval misses short-lived artifacts. Use the [paired rendering check](../Parity/README.md) at full cadence and inspect motion, ringing, shimmer and the cut in a separate blinded trial.
+
+## Reproduce the away bitrate comparison
+
+Use a new isolated export. Each pass replaces the previous reference pair. Run the untimed scorer immediately after each encode. Compare aggregates only after confirming the RGB digest is the same at all three rates. See [results](../../BENCHMARKS.md#hdr-at-away-request-rates).
+
+```sh
+set -eu
+Experiments/Pipeline/run.sh build Playback
+for rate in 12M 20M 40M; do
+    LUMADECK_FULL_REFERENCE=1 LUMADECK_REFERENCE_RATE="$rate" Experiments/Reference/run.sh
+    .build/offscreen/measure Playback .build/reference.hevc truth > ".build/reference-$rate-scores.txt"
+    grep '^truth aggregate' ".build/reference-$rate-scores.txt"
+done
+```

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -18,29 +19,15 @@ import (
 )
 
 type link struct {
-	dev       *device.Device
-	stack     *netstack.Net
-	console   netip.Addr
-	ctx       context.Context
-	cancel    context.CancelFunc
-	workers   sync.WaitGroup
-	discovery net.Conn // serial setup worker, never used during playback
-}
-
-func open(c config) *link {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", c.host)
-	if err != nil {
-		return nil
-	}
-	for _, ip := range addresses {
-		ip = ip.Unmap()
-		if publicEndpoint(ip) {
-			return connect(c, netip.AddrPortFrom(ip, c.port))
-		}
-	}
-	return nil
+	dev         *device.Device
+	stack       *netstack.Net
+	console     netip.Addr
+	ctx         context.Context
+	cancel      context.CancelFunc
+	dials       context.Context
+	cancelDials context.CancelFunc
+	workers     sync.WaitGroup
+	discovery   net.Conn // serial setup worker, never used during playback
 }
 
 func connect(c config, endpoint netip.AddrPort) *link {
@@ -54,7 +41,9 @@ func connect(c config, endpoint netip.AddrPort) *link {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &link{dev: dev, stack: stack, console: c.console, ctx: ctx, cancel: cancel}
+	dials, cancelDials := context.WithCancel(ctx)
+	return &link{dev: dev, stack: stack, console: c.console, ctx: ctx, cancel: cancel,
+		dials: dials, cancelDials: cancelDials}
 }
 
 // The C owner has joined all session workers before calling close.
@@ -100,7 +89,7 @@ func (l *link) dial(port int) int {
 	switch port {
 	case 9295:
 		kind = unix.SOCK_STREAM
-		ctx, cancel := context.WithTimeout(l.ctx, 4*time.Second)
+		ctx, cancel := context.WithTimeout(l.dials, 4*time.Second)
 		defer cancel()
 		remote, err = l.stack.DialContextTCPAddrPort(ctx, dest)
 	case 9296, 9297:
@@ -119,7 +108,11 @@ func (l *link) dial(port int) int {
 	for _, fd := range pair {
 		unix.CloseOnExec(fd)
 		if kind == unix.SOCK_DGRAM {
-			_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 256*1024)
+			// Allow a receive burst at the libchiaki end, independent of
+			// the advertised window. Keep the input direction unchanged.
+			if fd != pair[0] || unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 2*1024*1024) != nil {
+				_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 256*1024)
+			}
 			_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF, 8192)
 		}
 	}
@@ -143,18 +136,28 @@ func (l *link) dial(port int) int {
 			_, _ = io.Copy(dst, src)
 			return
 		}
-		buf := make([]byte, 65536)
-		for {
-			n, e := src.Read(buf)
-			if e != nil || n == 0 {
-				return
-			}
-			if _, e = dst.Write(buf[:n]); e != nil {
-				return
-			}
-		}
+		forwardDatagrams(dst, src)
 	}
 	go pump(local, remote)
 	go pump(remote, local)
 	return pair[0]
+}
+
+func forwardDatagrams(dst io.Writer, src io.Reader) {
+	buf := make([]byte, 65536)
+	for {
+		n, err := src.Read(buf)
+		if err != nil || n == 0 {
+			return
+		}
+		written, err := dst.Write(buf[:n])
+		// Darwin reports a full Unix datagram queue as ENOBUFS. Discard
+		// only that datagram. Never retry stale input or split a packet.
+		if errors.Is(err, unix.ENOBUFS) {
+			continue
+		}
+		if err != nil || written != n {
+			return
+		}
+	}
 }

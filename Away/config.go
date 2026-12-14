@@ -34,7 +34,16 @@ func key(s string) (k [32]byte, ok bool) {
 }
 
 func parse(data []byte, console netip.Addr) (c config, ok bool) {
-	if len(data) == 0 || len(data) > 16384 || !utf8.Valid(data) || !console.Is4() || !console.IsPrivate() {
+	if !console.Is4() || !console.IsPrivate() {
+		return
+	}
+	return parseExport(data, console)
+}
+
+// The standalone router check has no registration, console or inner route.
+// Saving requires a second validation against the actual paired destination.
+func parseExport(data []byte, console netip.Addr) (c config, ok bool) {
+	if len(data) == 0 || len(data) > 16384 || !utf8.Valid(data) {
 		return
 	}
 	section := ""
@@ -102,7 +111,7 @@ func parse(data []byte, console netip.Addr) (c config, ok bool) {
 				if e != nil {
 					return
 				}
-				allowed = allowed || prefix.Contains(console)
+				allowed = allowed || prefix.Contains(console) || (!console.IsValid() && prefix.Addr().Is4())
 			}
 		case "pendpoint":
 			host, port, e := net.SplitHostPort(val)
@@ -170,7 +179,10 @@ func publicEndpoint(ip netip.Addr) bool {
 }
 
 func (c config) settings(endpoint netip.AddrPort) string {
-	s := fmt.Sprintf("private_key=%x\npublic_key=%x\nallowed_ip=%s/32\nendpoint=%s\n", c.private, c.peer, c.console, endpoint)
+	s := fmt.Sprintf("private_key=%x\npublic_key=%x\nendpoint=%s\n", c.private, c.peer, endpoint)
+	if c.console.IsValid() {
+		s += fmt.Sprintf("allowed_ip=%s/32\n", c.console)
+	}
 	if c.shared != [32]byte{} {
 		s += fmt.Sprintf("preshared_key=%x\n", c.shared)
 	}

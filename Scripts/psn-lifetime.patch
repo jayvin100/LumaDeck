@@ -1,0 +1,120 @@
+--- a/lib/include/chiaki/session.h
++++ b/lib/include/chiaki/session.h
+@@ -215,0 +216,2 @@
++	bool ld_psn_opening_data;
++	uint8_t ld_psn_expected_mac[6]; // LumaDeck 2026-12-14. Set before the PSN worker starts.
+--- a/lib/src/session.c
++++ b/lib/src/session.c
+@@ -319,0 +320,2 @@
++	if(session->ld_psn_opening_data)
++		chiaki_holepunch_main_thread_cancel(session->holepunch_session, true);
+@@ -427,0 +430,39 @@
++// LumaDeck 2026-12-14. The terminal callback also needs state_mutex.
++// Called and returned with the mutex held. Never join a worker under it.
++static ChiakiErrorCode ld_psn_register(ChiakiSession *session, ChiakiRegist *regist,
++		const ChiakiRegistInfo *info, uint64_t timeout_ms)
++{
++	ChiakiErrorCode err = chiaki_regist_start(regist, session->log, info, regist_cb, session);
++	if(err != CHIAKI_ERR_SUCCESS)
++		return err;
++	err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex,
++			timeout_ms, session_check_state_pred_regist, session);
++	chiaki_mutex_unlock(&session->state_mutex);
++	chiaki_regist_stop(regist);
++	chiaki_regist_fini(regist);
++	chiaki_mutex_lock(&session->state_mutex);
++	return err;
++}
++
++// LumaDeck 2026-12-14. Keep the session alive under the join contract.
++// Release the mutex for both blocking calls so stop can interrupt them.
++static ChiakiErrorCode ld_psn_open_data(ChiakiSession *session)
++{
++	if(session->should_stop || session->ctrl_failed)
++		return CHIAKI_ERR_CANCELED;
++	session->ld_psn_opening_data = true;
++	chiaki_mutex_unlock(&session->state_mutex);
++	ChiakiErrorCode err = holepunch_session_create_offer(session->holepunch_session);
++	chiaki_mutex_lock(&session->state_mutex);
++	if(err == CHIAKI_ERR_SUCCESS && !session->should_stop && !session->ctrl_failed)
++	{
++		ChiakiEvent start = { .type = CHIAKI_EVENT_HOLEPUNCH };
++		chiaki_session_send_event(session, &start);
++		chiaki_mutex_unlock(&session->state_mutex);
++		err = chiaki_holepunch_session_punch_hole(session->holepunch_session, CHIAKI_HOLEPUNCH_PORT_TYPE_DATA);
++		chiaki_mutex_lock(&session->state_mutex);
++	}
++	session->ld_psn_opening_data = false;
++	return session->should_stop || session->ctrl_failed ? CHIAKI_ERR_CANCELED : err;
++}
++
+@@ -457 +498,2 @@
+-			CHECK_STOP(quit);
++			session->quit_reason = CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN;
++			QUIT(quit);
+@@ -475,4 +517,6 @@
+-		chiaki_regist_start(&regist, session->log, &info, regist_cb, session);
+-		chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, 10000, session_check_state_pred_regist, session);
+-		chiaki_regist_stop(&regist);
+-		chiaki_regist_fini(&regist);
++		ChiakiErrorCode registration = ld_psn_register(session, &regist, &info, 10000);
++		if(registration != CHIAKI_ERR_SUCCESS || !session->psn_regist_succeeded || session->ctrl_failed)
++		{
++			session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
++			QUIT(quit);
++		}
+@@ -571,15 +615,5 @@
+-		ChiakiErrorCode err = holepunch_session_create_offer(session->holepunch_session);
+-		if (err != CHIAKI_ERR_SUCCESS)
+-		{
+-			CHIAKI_LOGE(session->log, "!! Failed to create offer msg for data connection");
+-			CHECK_STOP(quit_ctrl);
+-		}
+-		CHIAKI_LOGI(session->log, "Punching hole for data connection");
+-		ChiakiEvent event_start = { 0 };
+-		event_start.type = CHIAKI_EVENT_HOLEPUNCH;
+-		event_start.data_holepunch.finished = false;
+-		chiaki_session_send_event(session, &event_start);
+-		err = chiaki_holepunch_session_punch_hole(session->holepunch_session, CHIAKI_HOLEPUNCH_PORT_TYPE_DATA);
+-		if (err != CHIAKI_ERR_SUCCESS)
+-		{
+-			CHIAKI_LOGE(session->log, "!! Failed to punch hole for data connection.");
++		err = ld_psn_open_data(session);
++		CHECK_STOP(quit_ctrl);
++		if(err != CHIAKI_ERR_SUCCESS)
++		{
++			session->quit_reason = CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN;
+@@ -588 +621,0 @@
+-		CHIAKI_LOGI(session->log, ">> Punched hole for data connection!");
+@@ -1110,0 +1144,12 @@
++			// LumaDeck 2026-12-14. A nickname or PSN selection alone cannot
++			// authorize a session. Check before publishing or adopting any result.
++			if(!event->registered_host || !memcmp(session->ld_psn_expected_mac, (const uint8_t[6]){0}, 6) ||
++				memcmp(session->ld_psn_expected_mac, event->registered_host->server_mac, 6))
++			{
++				chiaki_mutex_lock(&session->state_mutex);
++				session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
++				session->should_stop = true;
++				chiaki_mutex_unlock(&session->state_mutex);
++				chiaki_cond_signal(&session->state_cond);
++				break;
++			}
+--- a/lib/src/remote/holepunch.c
++++ b/lib/src/remote/holepunch.c
+@@ -341,0 +342 @@
++    bool ld_upnp_join_due; // LumaDeck 2026-12-14. A timed-out worker can finish before fini.
+@@ -795,0 +797 @@
++    session->ld_upnp_join_due = false;
+@@ -869,0 +872 @@
++        session->gw.data = NULL;
+@@ -892,0 +896 @@
++    session->ld_upnp_join_due = true;
+@@ -910,0 +915 @@
++    session->ld_upnp_join_due = false;
+@@ -1858 +1863 @@
+-    if(session->upnp_thread_running)
++    if(session->ld_upnp_join_due)
+@@ -1914,0 +1920,3 @@
++    // LumaDeck 2026-12-14. All users and internal workers have retired.
++    chiaki_mutex_fini(&session->stop_mutex);
++    free(session);

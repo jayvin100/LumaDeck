@@ -1,0 +1,98 @@
+--- a/lib/src/session.c
++++ b/lib/src/session.c
+@@ -494,0 +495,2 @@
++		if(session->rudp)
++			*rudp_sock = CHIAKI_INVALID_SOCKET; // LumaDeck. RUDP owns it until fini.
+--- a/lib/src/takion.c
++++ b/lib/src/takion.c
+@@ -264,0 +265,3 @@
++		// LumaDeck. The MTU check borrows the socket. Streaming takes ownership.
++		if(takion->close_socket)
++			*sock = CHIAKI_INVALID_SOCKET;
+@@ -465 +468 @@
+-	if(!CHIAKI_SOCKET_IS_INVALID(takion->sock))
++	if((!sock || takion->close_socket) && !CHIAKI_SOCKET_IS_INVALID(takion->sock))
+--- a/lib/src/remote/holepunch.c
++++ b/lib/src/remote/holepunch.c
+@@ -1132 +1132 @@
+-            if (!online_id_json)
++            if (!online_id)
+@@ -1136,2 +1136,3 @@
+-                return err;
+-            }
++                break;
++            }
++            free(session->online_id);
+@@ -1143 +1144 @@
+-                return err;
++                break;
+@@ -1156 +1157 @@
+-            return err;
++            break;
+@@ -1165 +1166 @@
+-            return err;
++            break;
+@@ -1171,0 +1173,6 @@
++        chiaki_mutex_unlock(&session->state_mutex);
++        clear_notification(session, notif);
++    }
++    // LumaDeck 2026-12-14. Only a locked error or cancellation breaks the loop.
++    if (!finished)
++    {
+@@ -1275 +1282,2 @@
+-            if (strlen(member_duid) != 64)
++            if (json_object_get_string_len(member_duid_json) != 64 ||
++                strspn(member_duid, "0123456789abcdefABCDEF") != 64)
+@@ -1283 +1291 @@
+-            ChiakiErrorCode err = hex_to_bytes(member_duid, duid_bytes, sizeof(duid_bytes));
++            err = hex_to_bytes(member_duid, duid_bytes, sizeof(duid_bytes));
+@@ -1334 +1341,0 @@
+-        clear_notification(session, notif);
+@@ -1342 +1349 @@
+-            return err;
++            break;
+@@ -1350,2 +1357,8 @@
+-    }
+-    chiaki_mutex_unlock(&session->state_mutex);
++        clear_notification(session, notif);
++    }
++    // LumaDeck 2026-12-14. Only a locked error or cancellation breaks the loop.
++    if (!finished)
++    {
++        chiaki_mutex_unlock(&session->state_mutex);
++        clear_notification(session, notif);
++    }
+@@ -1895 +1908 @@
+-    if(ws_open && session->ws_thread_created)
++    if(ws_open && session->ws_thread_created && session->session_id[0])
+@@ -1960,0 +1974,12 @@
++    // LumaDeck 2026-12-14. Includes late LAN answers, stop before the worker
++    // starts, and data setup that never transfers its socket to Takion.
++    if (!CHIAKI_SOCKET_IS_INVALID(session->ipv4_sock))
++        CHIAKI_SOCKET_CLOSE(session->ipv4_sock);
++    if (!CHIAKI_SOCKET_IS_INVALID(session->ipv6_sock))
++        CHIAKI_SOCKET_CLOSE(session->ipv6_sock);
++    if (!CHIAKI_SOCKET_IS_INVALID(session->ctrl_sock))
++        CHIAKI_SOCKET_CLOSE(session->ctrl_sock);
++    if (!CHIAKI_SOCKET_IS_INVALID(session->data_sock))
++        CHIAKI_SOCKET_CLOSE(session->data_sock);
++    session_message_free(session->our_offer_msg);
++    free(session->local_candidates);
+@@ -1975,0 +2001 @@
++        free(session->ws_notification_queue);
+@@ -3388,0 +3415,3 @@
++    // LumaDeck uses a silent logger. This diagnostic GET has no state effects.
++    if (!session->log || !(session->log->level_mask & CHIAKI_LOG_VERBOSE))
++        return CHIAKI_ERR_SUCCESS;
+@@ -4196,0 +4226,4 @@
++#if !defined(__SWITCH__) && !defined(__ANDROID__)
++    // Cleanup is reachable before there are any usable candidates.
++    CandidateEventContext poll_ctx = {0};
++#endif
+@@ -4372 +4404,0 @@
+-    CandidateEventContext poll_ctx = {0};
+--- a/lib/include/chiaki/remote/holepunch.h
++++ b/lib/include/chiaki/remote/holepunch.h
+@@ -72 +72 @@
+-    char device_name[32];
++    char device_name[128]; // LumaDeck 2026-12-14. Allow up to 32 four-byte UTF-8 scalars.

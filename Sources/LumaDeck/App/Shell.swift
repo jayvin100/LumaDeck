@@ -32,14 +32,72 @@ private final class VideoSurface: NSView {
     }
 }
 
+enum PSNLinkAction: Sendable {
+    case link, linkAndConnect
+
+    var title: String { self == .link ? "Link PS5" : "Link and Connect" }
+    var detail: String {
+        switch self {
+        case .link: return "Choose the PS5 you paired at home. Linking won’t wake it."
+        case .linkAndConnect: return "Choose the PS5 you paired at home. Connecting can wake this console."
+        }
+    }
+}
+
+/// Two fields and a file chooser for the owner's client values.
+@MainActor
+final class PSNClientForm: NSObject {
+    let view = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 92))
+    private let id = NSTextField(frame: NSRect(x: 0, y: 66, width: 380, height: 24))
+    private let secret = NSSecureTextField(frame: NSRect(x: 0, y: 36, width: 380, height: 24))
+
+    override init() {
+        super.init()
+        id.placeholderString = "Client ID"
+        id.setAccessibilityLabel("Client ID")
+        secret.placeholderString = "Client secret"
+        secret.setAccessibilityLabel("Client secret")
+        let choose = NSButton(title: "Choose psnaccountid.h…", target: self, action: #selector(chooseFile))
+        choose.frame = NSRect(x: 0, y: 0, width: 200, height: 28)
+        [id, secret, choose].forEach(view.addSubview)
+    }
+
+    var client: PSNClient? {
+        PSNClient(id: PSNClient.clean(id.stringValue), secret: PSNClient.clean(secret.stringValue))
+    }
+
+    func fill(_ text: String) -> Bool {
+        guard let client = PSNClient.parse(text) else { return false }
+        id.stringValue = client.id
+        secret.stringValue = client.secret
+        return true
+    }
+
+    @objc private func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose psnaccountid.h"
+        panel.message = "In PS5 Remote’s source, this file is in gui/include."
+        panel.allowedContentTypes = [.cHeader, .plainText, .sourceCode]
+        guard panel.runModal() == .OK, let url = panel.url,
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 1_048_576,
+              let text = try? String(contentsOf: url, encoding: .utf8), fill(text) else { return NSSound.beep() }
+    }
+}
+
 @MainActor
 final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     var onTrial: () -> Void = {}
     var onShowDiagnostics: () -> Void = {}
     var onConnect: () -> Void = {}
-    var onAway: ((URL?) -> Void)? {
-        didSet { model.awayEnabled = onAway != nil }
+    var onCheckRouter: (() -> Void)?
+    var onPSNSignIn: ((NSWindow, PSNLinkAction) -> Void)? {
+        didSet {
+            psnMenu?.isHidden = onPSNSignIn == nil
+            if onPSNSignIn == nil { model.offerSignIn = false }
+        }
     }
+    var onForgetPSN: (() -> Void)?
+    var onAway: ((URL?) -> Void)?
     var onPair: (String, String, String) -> Void = { _, _, _ in }
     var onDisconnect: () -> Void = {}
     var onQuit: () -> Void = {}
@@ -58,6 +116,8 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     private let overlay = NSTextField(labelWithString: "")
     private var measureItem: NSMenuItem?
     private var recordingItem: NSMenuItem?
+    private var psnMenu: NSMenuItem?
+    private var psnPicker: NSAlert?
     private var transitioning = false
     private var pendingFullscreen: Bool?
     var expectsPresentation: Bool {
@@ -140,7 +200,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
             else { self.pair() }
         }
         model.replay = { [weak self] in self?.openReplay() }
-        model.away = { [weak self] in self?.awaySettings() }
+        model.signIn = { [weak self] in self?.acceptSignInOffer() }
         model.pair = { [weak self] in self?.onPair($0, $1, $2) }
         model.login = { [weak self] in self?.onLogin($0) }
         model.cancelLogin = { [weak self] in self?.onDisconnect() }
@@ -159,19 +219,23 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
 
     func showVideo(fullscreen: Bool) {
         guard !videoVisible else { return }
+        model.offerSignIn = false
         model.prompt = nil
         home.isHidden = true
         if fullscreen { requestFullscreen(true) }
     }
 
-    func showHome(_ status: String, paired: Bool, busy: Bool) {
+    func showHome(_ status: String, paired: Bool, busy: Bool, offerSignIn: Bool = false) {
         if videoVisible { requestFullscreen(false) }
         home.isHidden = false
         model.status = status
         model.paired = paired
         model.busy = busy
         if !busy, model.prompt == .login { model.prompt = nil }
+        model.offerSignIn = offerSignIn && paired && idle && onPSNSignIn != nil
     }
+
+    var offersSignIn: Bool { model.offerSignIn }
 
     func askLogin() { model.prompt = .login }
     func dismissLogin() { if model.prompt == .login { model.prompt = nil } }
@@ -240,6 +304,9 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         let session = menu("Session")
         action(session, "Connect", #selector(connect), "k")
         action(session, "Away from Home…", #selector(awaySettings))
+        psnMenu = action(session, "Sign In to PSN…", #selector(signInToPSN))
+        psnMenu?.isHidden = true
+        action(session, "Check Home Router…", #selector(checkRouter))
         action(session, "Pair PS5…", #selector(pair))
         action(session, "Open HEVC Replay…", #selector(openReplay), "o")
         session.addItem(.separator())
@@ -267,6 +334,8 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         case #selector(measurePlayback): return videoVisible && badge.isHidden
         case #selector(connect): return idle && model.paired
         case #selector(awaySettings): return idle && model.paired && onAway != nil
+        case #selector(signInToPSN): return idle && model.paired && onPSNSignIn != nil
+        case #selector(checkRouter): return idle && onCheckRouter != nil
         case #selector(pair), #selector(openReplay): return idle
         case #selector(disconnect): return videoVisible || model.busy
         default: return true
@@ -281,14 +350,156 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     @objc private func disconnect() { model.prompt = nil; onDisconnect() }
     @objc private func connect() { show(); onConnect() }
     @objc private func pair() { show(); model.prompt = .pair }
+    @objc private func checkRouter() { if idle { onCheckRouter?() } }
+
+    func routerExport() -> (url: URL, host: String)? {
+        let panel = NSOpenPanel()
+        panel.title = "Check Home Router"
+        panel.prompt = "Check Router"
+        panel.message = """
+        Choose a fresh, dedicated WireGuard file or QR image. Revoke any shared peer first. This checks only the router and leaves your PS5 alone.
+
+        If the export uses a shared address, enter your router’s public IPv6 address or DNS name below. Omit brackets and port.
+        """
+        panel.allowedContentTypes = [UTType(filenameExtension: "conf") ?? .data, .plainText, .png, .jpeg, .heic]
+        let host = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
+        host.placeholderString = "Optional router address or DNS name"
+        host.setAccessibilityLabel("Optional router host")
+        panel.accessoryView = host
+        panel.isAccessoryViewDisclosed = true
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return (url, host.stringValue)
+    }
+
+    @objc private func signInToPSN() {
+        guard idle, model.paired else { return }
+        onPSNSignIn?(window, .link)
+    }
+
+    func acceptSignInOffer() {
+        guard idle, model.paired, model.offerSignIn else { return }
+        model.offerSignIn = false
+        onPSNSignIn?(window, .linkAndConnect)
+    }
+
+    func choosePS5(_ names: [String], action: PSNLinkAction) async -> Int? {
+        guard !Task.isCancelled, !names.isEmpty, model.paired, model.busy,
+              !videoVisible, window.attachedSheet == nil else { return nil }
+        let alert = NSAlert()
+        alert.messageText = "Link your paired PS5"
+        alert.informativeText = action.detail
+        let choices = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 300, height: 28))
+        choices.setAccessibilityLabel("PlayStation 5")
+        choices.addItems(withTitles: names)
+        alert.accessoryView = choices
+        alert.addButton(withTitle: action.title)
+        alert.addButton(withTitle: "Cancel")
+        psnPicker = alert
+        return await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: window) { [weak self] response in
+                let accepted = self?.psnPicker === alert && response == .alertFirstButtonReturn
+                if self?.psnPicker === alert { self?.psnPicker = nil }
+                continuation.resume(returning: accepted ? choices.indexOfSelectedItem : nil)
+            }
+        }
+    }
+
+    /// The owner types the two client values or fills them from chiaki-ng's
+    /// `psnaccountid.h`. Never echo them into a title, status or log.
+    func askPSNClient() async -> PSNClient? {
+        guard !Task.isCancelled, model.paired, model.busy, !videoVisible, window.attachedSheet == nil else { return nil }
+        let alert = NSAlert()
+        alert.messageText = "Set up PSN sign-in"
+        alert.informativeText = """
+        LumaDeck signs in to PlayStation the same way PS5 Remote does. It needs the two Remote Play client values from PS5 Remote’s source, in the file psnaccountid.h.
+
+        Choose that file, or type the values. LumaDeck keeps them in Keychain on this Mac.
+        """
+        let form = PSNClientForm()
+        alert.accessoryView = form.view
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Cancel")
+        psnPicker = alert
+        return await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: window) { [weak self] response in
+                // The browser step presents the next sheet on this window.
+                alert.window.orderOut(nil)
+                let accepted = self?.psnPicker === alert && response == .alertFirstButtonReturn
+                if self?.psnPicker === alert { self?.psnPicker = nil }
+                continuation.resume(returning: accepted ? form.client : nil)
+            }
+        }
+    }
+
+    func dismissPSNSelection() {
+        if let alert = psnPicker {
+            psnPicker = nil
+            window.endSheet(alert.window, returnCode: .cancel)
+        }
+    }
+
+    func awayOptions() -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Away from Home"
+        guard onPSNSignIn != nil else {
+            alert.informativeText = """
+            This launch can’t sign in to PlayStation Network for away play. Your paired PS5 still connects directly at home.
+
+            If you already have a home VPN, you can set it up separately.
+            """
+            alert.addButton(withTitle: "Done")
+            alert.addButton(withTitle: "Home Router…")
+            return alert
+        }
+        alert.informativeText = """
+        Sign in once to link your PS5. Connect checks your local network first, then tries PlayStation Network when you’re away.
+
+        Forgetting the sign-in also removes the client values you entered.
+        """
+        alert.addButton(withTitle: "Sign In to PSN…")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Home Router…")
+        alert.addButton(withTitle: "Forget PSN Sign-In…")
+        return alert
+    }
 
     @objc private func awaySettings() {
         guard idle, model.paired, onAway != nil else { return }
         show()
+        let hasPSN = onPSNSignIn != nil
+        let alert = awayOptions()
+        alert.beginSheetModal(for: window) { [weak self] response in
+            // This sheet stays attached until the handler returns.
+            alert.window.orderOut(nil)
+            guard let self, !self.model.busy, !self.videoVisible, self.model.paired else { return }
+            guard hasPSN else {
+                if response == .alertSecondButtonReturn { DispatchQueue.main.async { [weak self] in self?.routerSettings() } }
+                return
+            }
+            switch response {
+            case .alertFirstButtonReturn: DispatchQueue.main.async { [weak self] in self?.signInToPSN() }
+            case .alertThirdButtonReturn: DispatchQueue.main.async { [weak self] in self?.routerSettings() }
+            case NSApplication.ModalResponse(rawValue: 1003):
+                let confirm = NSAlert()
+                confirm.messageText = "Forget this PSN sign-in?"
+                confirm.informativeText = "This removes PlayStation access from LumaDeck on this Mac. Your local pairing and home router settings stay unchanged."
+                confirm.addButton(withTitle: "Cancel")
+                confirm.addButton(withTitle: "Forget")
+                confirm.beginSheetModal(for: self.window) { [weak self] choice in
+                    if choice == .alertSecondButtonReturn { self?.onForgetPSN?() }
+                }
+            default: break
+            }
+        }
+    }
+
+    private func routerSettings() {
+        guard idle, model.paired, onAway != nil else { return }
+        show()
         let alert = NSAlert()
-        alert.messageText = "Away from Home"
+        alert.messageText = "Home Router"
         alert.informativeText = """
-        LumaDeck looks for your PS5 nearby first. If it can’t find it, it tries your home router using WireGuard.
+        WireGuard is an optional connection to a reachable home router. LumaDeck checks for your PS5 nearby first.
 
         Import a dedicated WireGuard file or QR image from your router. LumaDeck saves it in Keychain on this Mac and uses it only for this PS5. Importing replaces any previous home connection.
         """
@@ -352,11 +563,11 @@ private final class LobbyState: ObservableObject {
     @Published var paired = false
     @Published var busy = false
     @Published var controller = false
-    @Published var awayEnabled = false
+    @Published var offerSignIn = false
     @Published var prompt: Prompt?
     var primary = {}
     var replay = {}
-    var away = {}
+    var signIn = {}
     var pair: (String, String, String) -> Void = { _, _, _ in }
     var login: (String) -> Void = { _ in }
     var cancelLogin = {}
@@ -382,20 +593,21 @@ private struct Lobby: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: 430, minHeight: 36)
-                Button(action: model.primary) {
-                    Text(model.busy ? "Cancel" : model.paired ? "Connect" : "Pair PS5…")
-                        .frame(minWidth: 126)
+                HStack(spacing: 12) {
+                    Button(action: model.primary) {
+                        Text(model.busy ? "Cancel" : model.paired ? "Connect" : "Pair PS5…")
+                            .frame(minWidth: 126)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(red: 0.28, green: 0.82, blue: 0.91))
+                    .foregroundStyle(.black)
+                    .keyboardShortcut(.defaultAction)
+                    if model.offerSignIn {
+                        Button("Sign In to PSN…", action: model.signIn)
+                            .help("Link your PS5 without starting a Remote Play session.")
+                    }
                 }
                 .controlSize(.large)
-                .buttonStyle(.borderedProminent)
-                .tint(Color(red: 0.28, green: 0.82, blue: 0.91))
-                .foregroundStyle(.black)
-                .keyboardShortcut(.defaultAction)
-                if model.awayEnabled && model.paired && !model.busy {
-                    Button("Away from Home…", action: model.away)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                }
             }
             .padding(.bottom, 24)
             VStack {
