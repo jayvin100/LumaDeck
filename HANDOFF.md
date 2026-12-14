@@ -1,6 +1,6 @@
 # Handoff · 2026-12-14
 
-Branch `psn-away-play`, two commits ahead of `main` at `30f6580` and not pushed. Installed preview 0.1.0 build 14. Build 13 is in the installer's backup directory under `~/Applications`. The native preview is in `~/Applications/LumaDeck.app`. Offline checks cover its signature, version, resources and executable. An ordinary launch automatically tries to connect to the paired console. Coordinate every live test with the owner. Preserve the earlier installation, local pairing, Dock and console state.
+Branch `main`, installed preview 0.1.0 build 14. Build 13 is in the installer's backup directory under `~/Applications`. The native preview is in `~/Applications/LumaDeck.app`. Offline checks cover its signature, version, resources and executable. An ordinary launch automatically tries to connect to the paired console. Coordinate every live test with the owner. Preserve the earlier installation, local pairing, Dock and console state.
 
 **Build 14 began as a separate local candidate and is now installed with PSN sign-in.** The [four-reviewer Council](COUNCIL.md#build-13-review--2026-12-14) reviewed Build 13 at `30f6580`. The signed candidate in `.build/away-preview` restores local retries, authenticates each router candidate before discovery, handles a full datagram queue and includes a [standalone router check](TESTING.md#router-only-check). See [offline verification and limits](BENCHMARKS.md#build-14-offline-checks). The installed app, pairing and Dock were left in place.
 
