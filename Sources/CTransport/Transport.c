@@ -572,12 +572,14 @@ int ld_psn_check(const char *grant, int *network) {
     if (!handle) { psn_step("session allocation", 0); return -1; }
     psn_guess_ports(handle);
     ChiakiErrorCode err = chiaki_holepunch_session_create(handle);
-    psn_step(err == CHIAKI_ERR_SUCCESS ? "check passed, session create" : "session create", (int)err);
-    if (err == CHIAKI_ERR_SUCCESS) {
+    if (err != CHIAKI_ERR_SUCCESS) psn_step("session create", (int)err);
+    else {
+        psn_note("LumaDeck: check passed, PSN session created");
         // The same local step as a connection: public address lookups and a
         // local socket. The offer is never posted, so nobody receives it.
         ChiakiErrorCode offer = holepunch_session_create_offer(handle);
-        psn_step(offer == CHIAKI_ERR_SUCCESS ? "check passed, offer" : "offer", (int)offer);
+        if (offer == CHIAKI_ERR_SUCCESS) psn_note("LumaDeck: check passed, offer prepared");
+        else psn_step("offer", (int)offer);
         if (network) *network = (int)offer;
     }
     // Removes the empty PSN session and joins the notification worker.

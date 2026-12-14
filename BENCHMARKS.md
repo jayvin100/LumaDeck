@@ -798,3 +798,5 @@ The missing identifier is the most likely cause. It is an inference. No reply st
 **Away test deferred.** The owner returned home before any Connect on tree `43fdf443`. Port guessing has still not run against the console, and the network measurements above describe that one outside network only. On the same sources, the 34 PSN XCTest cases passed under Swift ThreadSanitizer.
 
 **Installed replay at home.** The installed build 14 replayed the standard fixture with `--smoke`, without the console: 120 decoded, 119 submitted, 117 presented, one replaced, two skipped, no failures or rejections, exit 0. This is one cold windowed run. Build 14 has had no live local session yet.
+
+**Main folder after cleanup.** `Scripts/deps.sh` brought the main folder's dependencies up to the PSN patches. There, `Experiments/PSN/check.sh` passed and 138 XCTest cases passed with RenderTests, SelectiveTests, NeuralTests and VideoTests excluded, before and after rewording the check's two success lines in the private log. That wording is not in the installed build.

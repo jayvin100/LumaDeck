@@ -1,6 +1,6 @@
 # Handoff · 2026-12-14
 
-Branch `psn-away-play`, one commit ahead of `main` at `30f6580` and not pushed. Installed preview 0.1.0 build 14. Build 13 is in the installer's backup directory under `~/Applications`. The native preview is in `~/Applications/LumaDeck.app`. Offline checks cover its signature, version, resources and executable. An ordinary launch automatically tries to connect to the paired console. Coordinate every live test with the owner. Preserve the earlier installation, local pairing, Dock and console state.
+Branch `psn-away-play`, two commits ahead of `main` at `30f6580` and not pushed. Installed preview 0.1.0 build 14. Build 13 is in the installer's backup directory under `~/Applications`. The native preview is in `~/Applications/LumaDeck.app`. Offline checks cover its signature, version, resources and executable. An ordinary launch automatically tries to connect to the paired console. Coordinate every live test with the owner. Preserve the earlier installation, local pairing, Dock and console state.
 
 **Build 14 began as a separate local candidate and is now installed with PSN sign-in.** The [four-reviewer Council](COUNCIL.md#build-13-review--2026-12-14) reviewed Build 13 at `30f6580`. The signed candidate in `.build/away-preview` restores local retries, authenticates each router candidate before discovery, handles a full datagram queue and includes a [standalone router check](TESTING.md#router-only-check). See [offline verification and limits](BENCHMARKS.md#build-14-offline-checks). The installed app, pairing and Dock were left in place.
 
@@ -12,7 +12,7 @@ Branch `psn-away-play`, one commit ahead of `main` at `30f6580` and not pushed. 
 
 **PSN sign-in follows chiaki-ng.** The owner withdrew the rule against reusing chiaki-ng's client values and asked for every rule derived from it to be removed. See the [decision](DECISIONS.md#psn-sign-in--2026-12-14). [Sign-in](Experiments/PSN/README.md#sign-in) now uses the default browser, PlayStation's Remote Play redirect page, a pasted address and client authentication. The owner enters the two client values once in the app, from `gui/include/psnaccountid.h` in a chiaki-ng checkout. They stay in Keychain. Never read, print or commit them. Sign-in is always offered on a normal launch. See the [offline results](BENCHMARKS.md#psn-sign-in-with-the-chiaki-ng-flow).
 
-**Installed build.** Tree `43fdf443` is installed as build 14. Earlier trees are in the installer's backup directories.
+**Installed build.** Tree `43fdf443` is installed as build 14. The source has one later change: the wording of the two lines the console-free check writes to the private log on success. The installer's backup directories hold the previous build 14 tree, Build 13 and the Build 12 baseline. Older backups and the day's isolated build copies were removed on 2026-12-14. The main folder's dependencies are current, so build and check there.
 
 **First PSN Connect failed** after a successful sign-in. The private log showed PlayStation's notification channel answering 403 during PSN session creation, before any console request. LumaDeck's request and network library match PS5 Remote's. The sign-in address lacked the client device identifier that the reference client appends, which is the most likely cause. See the [record](BENCHMARKS.md#psn-sign-in-with-the-chiaki-ng-flow).
 
