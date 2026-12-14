@@ -924,7 +924,11 @@ All 20 late replies with AWDL off fall in one 10-second window at 21:03:20. That
 
 Game Mode stops the first trigger: with it on from 20:40:33 to 20:42:51 `replicatord` logged that Game Mode "prevents handshaking" and no AWDL period began. It was rejected for the GPU slowdown above. The app sends nothing on AWDL. AirDrop was already off. A sparse ping without a stream delayed 10 to 12% of replies beyond 50 ms, and a video service class gave no consistent change across four runs. The driver did report an "Infra Realtime" peer during the minutes with service-class pings and never during play. Whether that flag changes the AWDL schedule is untested. [Others report the same pattern on this hardware and OS](https://developer.apple.com/forums/thread/847171).
 
-The sync sessions stopped from 21:35 to 22:36, across a restart of the Mac, and then returned every three to four minutes. What pauses them is unknown. Not yet tested: whether turning off iPhone widgets on the Mac stops the sync sessions, and whether a 5 GHz link on channel 149 makes the AWDL slots harmless.
+The sync sessions stopped from 21:35 to 22:36, across a restart of the Mac, and then returned every three to four minutes. What pauses them is unknown. **Use iPhone widgets off does not stop it.** The owner turned that switch and automatic brightness off at about 22:54. Sync sessions still switched AWDL on at 22:55:46, 22:59:46, 23:03:48, 23:05:24 and 23:06:37. In a 10-minute session on the installed build from 22:56 the three sections holding an AWDL period had 171, 153 and 202 audio gaps and an input interval p99 near 102 ms. The sections without one had 0 to 4 audio gaps, 99.8 to 100% of pictures within 25 ms, latency 16.1 to 16.3 ms and an input interval p99 under 22 ms. The Metal HUD, captured during an AWDL period, read Direct, Game Mode off, 42 frames a second. Each session is a `replicatord` handshake that the phone starts, with `liveactivitiesd` active. No brightness ramp occurred after the first seconds and one of 312 two-second slices had a GPU-end-to-display mean over 12 ms. Ten minutes without a ramp is not yet proof that the brightness setting removed the bursts.
+
+**The Game Mode slowdown is reported by others on this chip and OS.** A [third-party project's issue](https://github.com/seedds/nxnative/issues/349) describes the same thing on M4 Pro under macOS 27.0 to 27.2: 45 to 180 s after Game Mode engages, the GPU clock falls from about 620 to 338 MHz and stays there while 94 to 98% busy, and GPU time goes from 9.5 to 18 ms. A fullscreen Metal app of about 100 lines reproduced it, and one M2 Pro run did not. Its maintainer knows no public API that keeps the clock up and opted the app out of Game Mode. These are unreviewed reports, not measurements made here, but they match the 20:40 run (GPU 11.2 ms in the first minute, then 17 to 18 ms). The lab's Game Mode runs lasted 10 to 36 s, too short to reach the drop. Apple staff state that no API hints or locks the GPU's power state ([forum 702651](https://developer.apple.com/forums/thread/702651), [forum 670734](https://developer.apple.com/forums/thread/670734)).
+
+Not yet tested: whether **Allow Live Activities from iPhone** off (System Settings, Notifications), Handoff off or AirPlay Receiver off stops the sessions; whether a 5 GHz link on channel 149 makes the AWDL slots harmless; whether a wired link avoids the stalls; and whether a renderer light enough for the lowered GPU clock would make Game Mode usable. The owner rules out switching the phone's radios off while playing.
 
 ### Owner's session · 20:59 to 21:29
 
@@ -967,3 +971,69 @@ No packet loss or FEC failure in either. HUD at 80,000: Direct, Game Mode off, G
 | Within 25 ms of arrival | 98.98% of 13,195 | 99.92% of 12,074 |
 
 No loss or FEC failure. The scene-independent gain holds: a frame completes 1.8 ms sooner and arrives more evenly, and the time from arrival to the screen is the same, so pictures reach the screen about 2 ms sooner on a calm scene. Larger frames gain more, in proportion to their size. The large differences in the earlier unmatched pair (within 25 ms, delivery gaps) were mostly the scene. The lower within-25 ms share at 80,000 comes from two bursts of 3 to 6 seconds (at about 22:38:15 and 22:46:55) with no AWDL period, scan or brightness ramp in the log. Their cause is unknown and two bursts cannot be attributed to the rate. A matched busy scene has not been measured.
+
+### Picture spacing in stall-free minutes
+
+The owner watched the laptop during the 22:56 session and reported a decent amount of stutter. Beyond the three AWDL stalls, the recorder shows uneven spacing on screen in every stall-free minute of the evening, in Build 14 and Build 15 alike. One-minute sections with at most eight audio gaps:
+
+| Sections | Input interval SD, ms | Presentation interval SD, ms | Presentation p50 / p90, ms | Held about 8 ms | Held over 26 ms | GPU SD, ms | GPU end to display SD, ms |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| Build 14 · 20:23 to 20:25 | 9.0 to 9.2 | 7.3 to 7.7 | 16.8 / 29.2 | 28 to 35% | 13 to 14% | 2.1 | 2.9 to 4.1 |
+| Build 15 · owner's session 21:01 to 21:14 | 1.6 to 8.1 | 4.7 to 6.0 | 16.8 / 20.9 to 25.0 | 7 to 15% | 1 to 6% | 1.2 to 2.7 | 2.0 to 7.0 |
+| Build 15 · owner's session 21:17 to 21:27 | 3.7 to 8.6 | 5.5 to 7.8 | 12.6 / 20.9 to 29.2 | 9 to 27% | 4 to 17% | 1.1 to 2.7 | 2.3 to 4.7 |
+| Build 15 · parked scene at 40,000 | 4.9 to 5.1 | 6.1 to 6.5 | 12.6 to 16.8 / 20.9 to 25.0 | 14 to 16% | 7 to 8% | 2.4 | 4.4 to 4.5 |
+| Build 15 · parked scene at 80,000, five sections | 2.7 to 3.5 | 6.7 to 7.2 | 12.6 / 29.2 | 19 to 21% | 10 to 12% | 2.8 to 2.9 | 3.2 to 3.7 |
+
+With an input spread under 3 ms the screen still spread pictures by about 7 ms. The wait from GPU completion to display is spread evenly from 0 to about 12.6 ms. On the parked scene the more regular arrival at 80,000 did not make the spacing on screen more regular. Where the spread comes from was not established from these averages. The per-picture trace below answers most of it.
+
+### Build 11 viewing run · 23:18 to 23:21
+
+The owner asked to see Build 11 again. It was rebuilt from commit `4d11dc4` in an ignored directory, signed, and run live for three minutes. The owner's verdict: the stutter is still there, and Build 15 looks better. The run is not a clean comparison. AWDL was on for 63 s out of every two minutes by then, covering about half the run: every recorder minute had an input p99 of 95 to 106 ms, 72 to 273 audio gaps and 224 to 841 replaced pictures. GPU end to display averaged 8.3 to 11.2 ms and arrival to presentation 19.5 to 21.4 ms.
+
+### Per-picture trace of Build 15 · 23:27 to 23:31
+
+A temporary, uncommitted trace behind an environment variable recorded every picture's arrival, decode, submit, GPU and presentation times and its encoded size in a trial copy of Build 15. The owner watched the laptop for the 240 s run. The trace code is not in the tree. Two AWDL periods fell in the run (the first 18 s and 119 to 151 s) and are excluded below.
+
+**The display steps in 4.167 ms.** `NSScreen.displayUpdateGranularity` is 4.167 ms, the shortest hold 8.333 ms. Every interval on screen was a whole number of steps.
+
+**The stream carried 30 new pictures a second.** Encoded sizes alternate: 7,062 pictures are larger than both neighbours, 7,062 smaller than both, and 28 neither, which is 29.9 larger pictures a second. (A fixed 6 kB threshold, used for the table below, miscounts some 6 to 16 kB refinements as new and gives 31 to 32.) The small pictures cost 4.1 to 4.6 ms of GPU time against 8.9 to 9.1 ms, because most tiles are reused. They are not identical to the picture before: an unchanged picture would cost less. They also arrive sooner, so arrival, GPU end and presentation all alternate short and long. That alternation is the zigzag in the recorder's intervals. The likely reading is that the game rendered 30 pictures a second and the console sent a refinement of each one in between.
+
+**The display path has two states, 14 ms apart.**
+
+| | Fast, 20 to 70 s | Slow, 150 to 230 s |
+| --- | ---: | ---: |
+| GPU end to on screen, new pictures, mean (p10 / p90), ms | 5.8 (1.9 / 9.0) | 20.3 (17.5 / 24.4) |
+| Arrival to on screen, new pictures, ms | 18.7 | 32.9 |
+| Intervals on screen, in steps | mostly 3 and 5 | 2, 4 and 6 only |
+| New-picture spacing exact against the source | 56% | 79% |
+| New-picture spacing off by | one step (4.17 ms) 35%, two steps 7% | two steps (8.33 ms) 21% |
+
+The switch to the slow state came at 71 s and lasted to the end. The system log for that second shows a trackpad touch, the pointer revealed, and a switch between the hardware and software pointer. The pointer was not hidden again before quit: the app hides it only with `NSCursor.setHiddenUntilMouseMoves`, so one movement leaves it visible. The menu bar agent was also busy in that second, so the pointer is the leading suspect and not yet the proven sole cause. The windowed offline smoke run shows the slow state's timing as well (16 to 24 ms from GPU end to screen). The brightness ramps of the 20:59 session added the same 15 ms.
+
+**AWDL was on a quarter to half of the time.** From 23:16 the widget sync started AWDL every two minutes for 32 to 63 s. In the trace run the 119 to 151 s period replaced 534 pictures.
+
+**A 50 ms hitch came every 6 to 15 s outside the AWDL periods.** Sixteen times in the stall-free parts of the run an arrival gap of 48 to 56 ms was followed by a picture of 144 to 161 kB, seven times the usual size, and usually a second large one. The screen held one picture for 50 to 75 ms each time. The recorder counted no lost packets, no FEC failures and no expiries in those minutes, and 19 of 23 delivery gaps in the second minute began at the first packet. The gap therefore starts before the Mac. Whether the console's encoder or the game produces it is not known: the trace does not hold picture types or the transport's frame numbers. A council reviewer found this pattern and it was confirmed against the trace.
+
+**On the fast path the display skips some steps, and an early repeat costs the next new picture its slot.** Four reviewers derived this from the trace and it was re-checked on the stall-free fast section (16 to 67 s). A picture never appeared sooner than 1.3 ms after its GPU work ended. Beyond that:
+
+| Previous interval on screen | First step the picture could make | Step it got |
+| --- | --- | --- |
+| 3 steps | 4 | 5 in 99% of 596 |
+| 2 steps | 6 | 7 in all 207 |
+| 2 steps | 5 or 7 | the same step, all 241 |
+| 3 steps | 3, 5 or 6 | the same step, all 457 |
+| 5 steps | 2 | 2 in 30%, 3 in 69% of 917 |
+
+When the small picture went on screen 2 steps (8.33 ms) after its new picture, the next new picture was never exactly two source periods after the last one (480 cases: 7 steps 43%, 9 steps 50%). When it went on screen 3 steps after, the next new picture was exact in 89% of 1,033 cases. The mechanism is not documented.
+
+Not yet done at this point: a controlled test that showing and hiding the pointer alone moves the display path, picture types around the 50 ms hitches, and a lab test of holding a small picture for 12.5 ms. The next run covers the first two.
+
+### Pointer change and picture types · 00:16 to 00:20
+
+A trial copy of the working tree (pointer hidden again 1.5 s after it rests over the video) with the temporary trace extended by picture type, the transport's loss count and assembly time, and the app's pointer state. Live, fullscreen, 240 s; the owner used the trackpad twice. AWDL periods covered the first 5 s and the last 28 s.
+
+**The slow display state did not appear.** The pointer showed from 93.6 to 101.7 s and from 183.3 to 190.2 s and was hidden again each time. Median GPU end to on screen stayed between 5.1 and 7.2 ms in every 5 s window from 20 to 205 s, and arrival to on screen between 14.9 and 19.3 ms, against 32.9 ms for the rest of the previous run after one touch. While the pointer moved, the share of odd step counts fell from about 80% to 43 to 58% and arrival to on screen rose by 1 to 2 ms. So a moving pointer does not bring the slow state. In the previous run it began 3.4 s after a touch that lasted 0.15 s, which points at a pointer left visible and at rest; this build never leaves it at rest for more than 1.5 s, so that trigger is avoided but not reproduced. The window server logged the same menu-bar activity after each touch in both runs.
+
+**Every 50 ms hitch is a keyframe from the console.** 19 random-access pictures arrived in 236 s, 6 to 37 s apart and mostly 9 to 15 s. All 15 hitches outside the AWDL periods are these pictures: 120 to 160 kB, an arrival gap of 47 to 52 ms, of which 14 to 16 ms is assembly of the large picture and the rest a skipped picture slot before its first packet. The transport reported no lost picture on any of the 14,150 callbacks and the recorder no FEC failure, and the pinned library asks for a keyframe only after an FEC failure, so the app did not request them. The screen held one picture for 50 to 75 ms each time. Why the console sends them is not known.
+
+Checked and ruled out for these keyframes: the console's reported bitrate target stayed at 77.67 Mbit/s and its reported loss at zero in every minute, so it was not adapting; their times show no phase relation to the client's 200 ms congestion reports (resultant length 0.57 for 15 keyframes, the same as at unrelated periods); and the large pictures in the 2 s before and after are alike in size, so they are not scene cuts. Each keyframe is close to one frame period of the bitrate target (162 kB), which is why it takes a full period to arrive whatever the requested rate, and one or two pictures of 125 to 130 kB follow it. The launch settings carry no keyframe interval.

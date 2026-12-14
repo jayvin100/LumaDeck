@@ -217,6 +217,37 @@ Four fresh independent reviewers received the same full brief and Git revision `
 - Motion sensors are switched on for the controller and the feedback sender has no minimum interval, so a resting controller may send continuously. Rate not measured.
 - Not checked: the texture cache flush, rumble deduplication, the reorder queue size and the receive path allocations.
 
+## Stutter review · 2026-12-14 night
+
+The owner saw stutter on the laptop in Build 15. Four reviewers (GPT-6.3 Astra, Claude Mythos 5.2, Claude Opus 5.5, Gemini 4 Neon, the last asked to go deepest on performance) each received the same brief, revision `1c11076` and a [240 s per-picture trace](BENCHMARKS.md#per-picture-trace-of-build-15--2327-to-2331). They reviewed read-only and judged independently. The claims below were re-run against the trace before being recorded.
+
+**Agreed by all four, and verified.**
+
+- Link stalls are the largest cause. The trace holds two AWDL periods, not one: the brief's "fast" window wrongly included the first.
+- The stream carried 30 new pictures a second. The brief's 31 to 32 came from a size threshold that counted refinements as new.
+- The slow display state is a fixed 120 Hz grid with a two-refresh pipeline, 14.5 ms later. It matches the windowed smoke run and the brightness-ramp bursts, not the composited HDR path of Build 14 and earlier.
+- Hide the pointer again after it rests, with `NSCursor.setHiddenUntilMouseMoves`, never mixed with `hide` and `unhide`. The pointer as the trigger is an inference from the log, not proven.
+- No public API reports the display path. Record a timing signature (share of odd 4.167 ms intervals, GPU end to screen) and never call it Direct.
+- Report new pictures a second from the tile mask, so a 30-per-second game is told apart from the client.
+- Do not turn display sync off, drop small pictures by size, or add the Game Mode keys back without knowing the cause of the slowdown.
+
+**Found by one reviewer and verified.**
+
+| Reviewer | Finding |
+| --- | --- |
+| GPT-6.3 Astra | A 50 ms arrival gap followed by a picture of about 150 kB, sixteen times outside the AWDL periods, with no packet loss recorded. Also: 84 of 86 GPU times above 16.7 ms followed a renderer idle gap above 40 ms. |
+| Claude Mythos 5.2 | The fast path's "one step late" is a rule tied to the previous interval, and an early small picture costs the next new picture its slot (0% exact after a 2-step repeat, 89% after a 3-step repeat). |
+| Claude Opus 5.5 | The same rule as a table of dead zones, and that the diagnostics overlay and trial badge probably force the slow state whenever they show. |
+| Gemini 4 Neon | The same rule predicting 98.8% of fast pictures, a pass-by-pass GPU estimate (the six reconstruction passes are about 93% of the time), and that `ColorOutput` equality includes HDR metadata that the layer no longer uses, so a stream with changing SEI would run `DispatchQueue.main.sync` and invalidate reuse per change. |
+
+**Disagreements, open until the lab decides.**
+
+- *Evening out the GPU cost.* Neon proposes dropping selective reuse so every picture costs the same, and simulates exact spacing rising from 61% to 94% at 1.4 ms less delay. Opus, Mythos and Astra say never to make cheap pictures cost more. Mythos and Opus instead propose a 12.5 ms minimum hold for small pictures only.
+- *Timed presentation.* Opus simulates `present(_:atTime:)` at source time plus 17 ms reaching 96% exact at no latency cost, if the panel accepts a waiting picture at the step it skips today. Mythos says a margin needs at least one step on every picture. Astra calls it high risk. All simulations assume panel behaviour nobody has measured.
+- *The 50 ms hitches.* Console or game on one reading, recovery from loss on another. The trace has no picture types.
+
+**Next.** A live check of the pointer change. A lab input that alternates full-change and near-identical pictures at 60 per second on the fast path, with arms for immediate presentation, a 12.5 ms minimum hold on small pictures, dense reconstruction and timed presentation. A second trace with picture types.
+
 ## PSN review
 
 2026-12-14. Four fresh reviewers at extra-high reasoning received the same full brief, frozen LumaDeck tree `302e805d` based on `c8d2355`, PS5 Remote `da5495ea` and upstream `f30da0aa`. This review supersedes the earlier identification of the working client as Sony RemotePlay. The [PS5 Remote comparison](../Experiments/PSN/README.md) records the trace and source locations. The additional tests and library changes came after review.
