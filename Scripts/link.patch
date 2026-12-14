@@ -1,0 +1,46 @@
+--- a/lib/include/chiaki/session.h
++++ b/lib/include/chiaki/session.h
+@@ -219,0 +220 @@
++	uint32_t ld_bound_if; // LumaDeck 2026-12-14. Nonzero keeps an on-link console on that interface.
+--- a/lib/include/chiaki/takion.h
++++ b/lib/include/chiaki/takion.h
+@@ -112,0 +113 @@
++	uint32_t ld_bound_if; // LumaDeck 2026-12-14. Nonzero keeps an on-link console on that interface.
+--- a/lib/src/session.c
++++ b/lib/src/session.c
+@@ -852,0 +853,7 @@
++			// LumaDeck 2026-12-14: an unbound socket could leave through a VPN route.
++			if(!CHIAKI_SOCKET_IS_INVALID(session_sock) && !session->ld_dial && session->ld_bound_if
++				&& setsockopt(session_sock, IPPROTO_IP, IP_BOUND_IF, &session->ld_bound_if, sizeof(session->ld_bound_if)))
++			{
++				CHIAKI_SOCKET_CLOSE(session_sock);
++				session_sock = CHIAKI_INVALID_SOCKET;
++			}
+--- a/lib/src/ctrl.c
++++ b/lib/src/ctrl.c
+@@ -363,0 +364,7 @@
++	// LumaDeck 2026-12-14: an unbound socket could leave through a VPN route.
++	if(!CHIAKI_SOCKET_IS_INVALID(sock) && !session->ld_dial && session->ld_bound_if
++		&& setsockopt(sock, IPPROTO_IP, IP_BOUND_IF, &session->ld_bound_if, sizeof(session->ld_bound_if)))
++	{
++		CHIAKI_SOCKET_CLOSE(sock);
++		sock = CHIAKI_INVALID_SOCKET;
++	}
+--- a/lib/src/senkusha.c
++++ b/lib/src/senkusha.c
+@@ -137,0 +138 @@
++	takion_info.ld_bound_if = session->ld_bound_if;
+--- a/lib/src/streamconnection.c
++++ b/lib/src/streamconnection.c
+@@ -154,0 +155 @@
++	takion_info.ld_bound_if = session->ld_bound_if;
+--- a/lib/src/takion.c
++++ b/lib/src/takion.c
+@@ -369,0 +370,7 @@
++		// LumaDeck 2026-12-14: an unbound socket could leave through a VPN route.
++		if(info->ld_bound_if && setsockopt(takion->sock, IPPROTO_IP, IP_BOUND_IF, &info->ld_bound_if, sizeof(info->ld_bound_if)))
++		{
++			CHIAKI_LOGE(takion->log, "Takion failed to bind its interface");
++			ret = CHIAKI_ERR_NETWORK;
++			goto error_sock;
++		}

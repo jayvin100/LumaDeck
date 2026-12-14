@@ -181,7 +181,23 @@ if [[ "$(psn_digest "$src")" == "$devices_after" ]]; then
   rm -rf "$stage"
   trap - EXIT
 fi
-test "$(psn_digest "$src")" = "$control_after"
+# LumaDeck 2026-12-14. Keep a home console on its physical interface when
+# a system VPN claims the same address. Update from the control digest.
+link_after=3ebcee60602c264057dffb2a77534b33791f2629a501fe2051cf17255727b20d
+if [[ "$(psn_digest "$src")" == "$control_after" ]]; then
+  stage="$(mktemp -d "$root/link.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  mkdir -p "$stage/lib/include/chiaki/remote" "$stage/lib/src/remote"
+  for path in "${psn_files[@]}"; do cp "$src/$path" "$stage/$path"; done
+  patch -s -f -d "$stage" -p1 < Scripts/link.patch
+  test "$(psn_digest "$stage")" = "$link_after"
+  for path in lib/include/chiaki/{session,takion}.h lib/src/{session,ctrl,senkusha,streamconnection,takion}.c; do
+    mv "$stage/$path" "$src/$path"
+  done
+  rm -rf "$stage"
+  trap - EXIT
+fi
+test "$(psn_digest "$src")" = "$link_after"
 Scripts/away.sh
 if [[ ! -x "$root/python/bin/python3" ]]; then python3 -m venv "$root/python"; fi
 py="$root/python/bin/python3"

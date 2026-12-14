@@ -40,6 +40,9 @@ typedef struct {
     uintptr_t away;
 } LDRoute;
 LDRoute ld_route(const char *host);
+// The physical interface whose subnet holds the host, when the system would
+// route it elsewhere, such as into a VPN. Zero when the system route is direct.
+LDRoute ld_route_link(const char *host);
 int ld_away_validate(const uint8_t *file, size_t size, const char *host);
 LDRoute ld_away_open(const uint8_t *file, size_t size, const char *host);
 // No registration or inner route. Never pass a check handle to a session.

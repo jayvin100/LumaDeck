@@ -43,6 +43,8 @@ The protobuf compiler and Python protobuf package generate build inputs. FFmpeg 
 
 The 2026-12-14 [connection patch](Scripts/away.patch) adds optional per-session socket creation to the isolated libchiaki session and Takion headers and session, control, Senkusha, stream connection and Takion sources. The default transport stays available for local play.
 
+The [link patch](Scripts/link.patch) of 2026-12-14 adds an optional interface binding to the same isolated copies: the session and Takion headers and the session, control, Senkusha, stream connection and Takion sources. A nonzero interface keeps the session request, control and stream sockets on it. LumaDeck sets it only when the system would route an on-link console elsewhere. The upstream revision remains pinned.
+
 The statically linked [Away](Away) transport uses [wireguard-go](https://git.zx2c4.com/wireguard-go/) at b3bc704ef0ee, © 2017–2025 WireGuard LLC, [MIT](Licenses/wireguard-go.txt), with [gVisor](https://gvisor.dev/) at 39ed1f5ac29c, © The gVisor Authors, [Apache 2.0](Licenses/gvisor.txt). It also includes Google [BTree](Licenses/btree.txt) v1.1.2. The [Go runtime and standard library](Licenses/go.txt) use Go 1.26.12, [patents](Licenses/go-patents.txt). Additional Go components are [crypto](Licenses/go-crypto.txt), [net](Licenses/go-net.txt), [sys](Licenses/go-sys.txt) and [time](Licenses/go-time.txt). See [module versions](Away/go.mod) and [checksums](Away/go.sum). No system VPN or driver is installed.
 
 The 2026-12-14 [build addition](Scripts/wireguard-status.go) adds a handshake completion check to the pinned wireguard-go device package. The upstream module cache is unchanged.

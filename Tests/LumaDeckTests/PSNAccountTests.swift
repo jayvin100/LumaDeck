@@ -717,6 +717,65 @@ final class PSNAccountTests: XCTestCase {
         }
     }
 
+    func testHomeConsoleBehindASystemVPNRouteUsesThePhysicalInterface() async {
+        // A VPN can hold a host route for the console's home address, so the
+        // system route is a tunnel even on the home network. Only a matching
+        // console on the physical interface selects it.
+        enum Case: CaseIterable { case home, awayOnSameRange, anotherConsoleOnLink }
+        final class Trace: @unchecked Sendable {
+            // Read only on the transport queue until stop is acknowledged.
+            var probed: [UInt32] = []
+            var started: LDRoute?
+            var request: StreamRequest?
+        }
+        for example in Case.allCases {
+            let trace = Trace()
+            let terminal = expectation(description: "Connected")
+            let retired = expectation(description: "Joined attempt")
+            let network = Attempt.Network(locate: { _ in
+                var route = LDRoute()
+                route.index = 9
+                route.tunnel = true
+                return route
+            }, probe: { _, route in
+                trace.probed.append(route.index)
+                guard route.index == 5 else { return 1 }
+                return example == .home ? 1 : example == .anotherConsoleOnLink ? -1 : 0
+            }, router: { _, _ in
+                XCTFail("No router in these scenarios")
+                return nil
+            }, close: { _ in }, wake: { _, _ in
+                XCTFail("No standby console in these scenarios")
+                return false
+            }, start: { _, route, _, callbacks in
+                trace.started = route
+                callbacks.event(callbacks.context, 1)
+                return OpaquePointer(bitPattern: 1)
+            }, stop: { _, _ in false }, link: { _ in
+                var route = LDRoute()
+                route.index = 5
+                route.direct = true
+                return route
+            })
+            let decoder = VideoDecoder(generation: 1, measure: { _, _, _, _ in }, output: { _ in }, failure: { _ in })
+            let attempt = Attempt(id: 1, health: MediaHealth(), decoder: decoder, network: network) { notice in
+                switch notice {
+                case .request(let request): trace.request = request
+                case .online: terminal.fulfill()
+                default: XCTFail("Unexpected attempt event")
+                }
+            }
+            attempt.start(local, allowWake: true, metered: { false }, retryLimit: 20000)
+            await fulfillment(of: [terminal], timeout: 7)
+            attempt.stop(rest: false) { retired.fulfill() }
+            await fulfillment(of: [retired], timeout: 2)
+            XCTAssertEqual(trace.probed, example == .home ? [5] : [5, 9])
+            XCTAssertEqual(trace.started?.index, example == .home ? 5 : 9)
+            XCTAssertEqual(trace.request?.path, example == .home ? .local : .tunnel)
+            XCTAssertEqual(trace.request?.kbps, example == .home ? 40000 : 20000)
+        }
+    }
+
     func testCheckOutputMasksCredentialsIdentifiersAndAddresses() {
         let grant = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
         let line = "Bearer \(grant) at 192.168.1.20 via 44-234-1-2-pushcl for aa:bb:cc:dd:ee:ff " +

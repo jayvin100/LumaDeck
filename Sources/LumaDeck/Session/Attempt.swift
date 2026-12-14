@@ -15,6 +15,9 @@ final class Attempt: @unchecked Sendable {
         let wake: (Registration, LDRoute) -> Bool
         let start: (Registration, LDRoute, UInt32, LDCallbacks) -> OpaquePointer?
         let stop: (OpaquePointer, Bool) -> Bool
+        /// The physical interface on the console's own subnet, when the
+        /// system would route the console elsewhere. Zero otherwise.
+        var link: (Registration) -> LDRoute = { _ in LDRoute() }
 
         static let native = Network(
             locate: { ld_route($0.host) },
@@ -23,7 +26,8 @@ final class Attempt: @unchecked Sendable {
             close: { ld_away_close($0) },
             wake: { ld_wake($0.host, Array($0.registrationKey), $1) },
             start: { ld_start($0.host, Array($0.registrationKey), Array($0.sessionKey), $1, $2, $3) },
-            stop: { ld_stop($0, $1) })
+            stop: { ld_stop($0, $1) },
+            link: { ld_route_link($0.host) })
     }
 
     enum Notice {
@@ -155,10 +159,12 @@ final class Attempt: @unchecked Sendable {
         guard !cancellation.withLock({ retiring }) else { return }
         // A Wi-Fi route can appear during startup. Keep the chosen path
         // fixed after a wake or an authenticated tunnel selection.
+        var state: Int32
         if wakeDeadline == nil && route.away == 0 && (!validation || misses == 0) {
-            route = network.locate(registration)
+            (state, route) = locateAndProbe(registration)
+        } else {
+            state = network.probe(registration, route)
         }
-        var state = network.probe(registration, route)
         guard !cancellation.withLock({ retiring }) else { return }
         switch SearchStep.next(state: state, misses: misses, route: route, sentWake: wakeDeadline != nil,
                                validation: validation, allowWake: allowWake, triedAway: awayFailure != nil) {
@@ -222,6 +228,20 @@ final class Attempt: @unchecked Sendable {
         applyProbe(state, registration, allowWake: allowWake, wakeDeadline: wakeDeadline, misses: misses)
     }
 
+    /// A system VPN can claim the console's home address while the Mac is
+    /// at home. Ask the physical interface first. Only a matching console
+    /// selects it. Otherwise use the route the system would choose.
+    private func locateAndProbe(_ registration: Registration) -> (Int32, LDRoute) {
+        let link = network.link(registration)
+        if link.index != 0 {
+            let reply = network.probe(registration, link)
+            if reply == 1 || reply == 2 { return (reply, link) }
+            guard !cancellation.withLock({ retiring }) else { return (0, LDRoute()) }
+        }
+        let chosen = network.locate(registration)
+        return (network.probe(registration, chosen), chosen)
+    }
+
     private func applyProbe(_ state: Int32, _ registration: Registration, allowWake: Bool,
                             wakeDeadline: Double?, misses: Int) {
         guard !cancellation.withLock({ retiring }) else { return }
@@ -282,8 +302,7 @@ final class Attempt: @unchecked Sendable {
             let outcome = psn.start(ticket, for: registration, kbps: request.kbps, callbacks: callbacks,
                                     recheck: { [self] in
                 guard !cancellation.withLock({ retiring }) else { return (-1, LDRoute()) }
-                let direct = network.locate(registration)
-                return (network.probe(registration, direct), direct)
+                return locateAndProbe(registration)
             }, requesting: { [self] in send(.request(request)) })
             if case .started = outcome {} else { cancellation.withLock { psnStarted = false } }
             switch outcome {

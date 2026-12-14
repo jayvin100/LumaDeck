@@ -800,3 +800,17 @@ The missing identifier is the most likely cause. It is an inference. No reply st
 **Installed replay at home.** The installed build 14 replayed the standard fixture with `--smoke`, without the console: 120 decoded, 119 submitted, 117 presented, one replaced, two skipped, no failures or rejections, exit 0. This is one cold windowed run. Build 14 has had no live local session yet.
 
 **Main folder after cleanup.** `Scripts/deps.sh` brought the main folder's dependencies up to the PSN patches. There, `Experiments/PSN/check.sh` passed and 138 XCTest cases passed with RenderTests, SelectiveTests, NeuralTests and VideoTests excluded, before and after rewording the check's two success lines in the private log. That wording is not in the installed build.
+
+### Home Connect behind a system VPN route
+
+2026-12-14, at home on Wi-Fi, installed tree `43fdf443`. The owner's Connect went to PSN and failed twice. The second attempt timed out waiting for the console to join the PSN session. No address was recorded.
+
+- A system VPN on the Mac held a host route for exactly one address in the home subnet. The peer advertising it had been offline since the morning. Every other home address used Wi-Fi.
+- With the owner present, one discovery status query bound to Wi-Fi reached that address and a PS5 answered as awake with no application running. The same query on the system route got no reply. A ping behaved the same way.
+- The local search follows the system route, so it missed for its whole budget and Connect moved to PSN. PSN's local candidates use the same route.
+
+**Fix, tree `1dc72fcb`.** Connect [asks the physical interface first](DECISIONS.md#home-console-behind-a-system-vpn-route--2026-12-14) when the system route for the saved address is not direct, and binds that session's sockets to it through a [new library patch](Scripts/link.patch). On this Mac, without sending anything, the system route resolved to the tunnel and the new lookup to Wi-Fi. 139 XCTest cases passed with RenderTests, SelectiveTests, NeuralTests and VideoTests excluded. The new case covers the home console, a network away that reuses the range, and another console on the link. `Experiments/PSN/check.sh` passed. The packaged replay decoded 120 pictures and presented 118, with one replaced and one skipped. ThreadSanitizer was not rerun. No session has run on the bound path yet.
+
+**First session on the bound path.** At the owner's request the agent quit LumaDeck, installed tree `1dc72fcb` as build 14 and opened it at 19:25. The installed executable matches the package and the signature verified. With the VPN route still present, LumaDeck held one control connection and one stream socket within 18 seconds, both from the Wi-Fi address, and data was arriving. No PSN attempt was made. A bound TCP connection had reached the console beforehand, while the system route timed out. Picture, sound, input and timing were not checked by the agent. The owner's report is pending.
+
+**Cause of the route.** The route belongs to an old device entry in the owner's VPN account, created on 2026-12-06 and last online that morning. It is this Mac's earlier identity. The Mac registered again on 2026-12-14 with route acceptance on, so it began following its own former entry. Earlier builds would have failed the same way. The Mac is set to stop accepting routes once LumaDeck closes.

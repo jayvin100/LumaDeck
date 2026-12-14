@@ -87,6 +87,15 @@ Use an authenticated WireGuard response as the first external router test. The e
 
 Keep router authentication and console identity as separate checks. A valid response enables a deliberate save. It does not authorize a wake in the checker. Leave quality, rendering, presentation policy and the direct stream request intact. The [payload experiment](BENCHMARKS.md#synthetic-main10-payloads) shows why the average bitrate alone is insufficient for tuning the away request.
 
+## Home console behind a system VPN route · 2026-12-14
+
+At home, Connect went to PSN and failed. A system VPN held a host route for the console's home address, advertised by a peer that was offline. The system sent the local search into the tunnel and nothing answered. One status query bound to Wi-Fi reached the console. The same query on the system route did not.
+
+- **Ask the physical interface first.** When the system route for the saved address is not direct and a physical interface's subnet holds that address, LumaDeck probes that interface first. Only a reply from the paired console selects it. Discovery, wake, the session request, control and stream sockets are then bound to it.
+- **Keep the system route as the fallback.** A miss or another console's reply falls back to the route the system chose. A working VPN path therefore still serves a network away from home that reuses the home address range.
+- **Leave the ordinary home path alone.** With a direct system route there is no extra probe and no binding.
+- **Limits.** Pairing is not bound, so Link Device behind such a route still fails. The owner has one Mac and one console and does not plan to pair again, so this is left. PSN's local candidates follow system routes. The owner's VPN settings are theirs to change.
+
 ## PSN sign-in · 2026-12-14
 
 **Owner decision.** Sign in the way chiaki-ng and PS5 Remote do. The owner withdrew the earlier instruction against reusing those client values and asked for every rule derived from it to be removed. An "own registration" for LumaDeck was never obtainable. Follow the reference flow: the default browser, PlayStation's Remote Play redirect page, a pasted address, client authentication on the code exchange, renewal and account lookup. The owner enters the two client values once in the app. LumaDeck keeps them in a separate Keychain item. They never enter Git, a package, a preference, a log or a diagnostic. This uses the same client identity as chiaki-ng on the owner's account. PlayStation has not approved LumaDeck.

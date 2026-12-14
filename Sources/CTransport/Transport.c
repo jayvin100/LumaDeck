@@ -63,6 +63,10 @@ bool ld_valid_host(const char *host) {
     return (ip >> 24) == 10 || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8;
 }
 
+static bool tunnel_interface(const struct ifaddrs *it) {
+    return (it->ifa_flags & IFF_POINTOPOINT) || !strncmp(it->ifa_name, "utun", 4) || !strncmp(it->ifa_name, "ipsec", 5);
+}
+
 // Ask the kernel which source it would use for this specific destination.
 // A UDP connect selects the route without sending a datagram. An unrelated
 // active VPN should never reduce the bitrate for a directly reachable PS5.
@@ -88,8 +92,7 @@ LDRoute ld_route(const char *host) {
         uint32_t index = if_nametoindex(it->ifa_name);
         if (route.index && route.index != index) { route = (LDRoute){0}; break; }
         route.index = index;
-        route.tunnel = (it->ifa_flags & IFF_POINTOPOINT) || !strncmp(it->ifa_name, "utun", 4) ||
-                       !strncmp(it->ifa_name, "ipsec", 5);
+        route.tunnel = tunnel_interface(it);
         uint32_t mask = it->ifa_netmask ? ((struct sockaddr_in *)it->ifa_netmask)->sin_addr.s_addr : 0;
         route.direct = !route.tunnel && mask && !((source.sin_addr.s_addr ^ peer.sin_addr.s_addr) & mask);
     }
@@ -97,11 +100,41 @@ LDRoute ld_route(const char *host) {
     return route;
 }
 
+// A system VPN can claim the console's home address with a more specific
+// route, even while the Mac is on that network. Name the physical interface
+// whose subnet holds the host when the kernel would use anything else.
+// Sends nothing. Its sockets must be bound to the interface.
+LDRoute ld_route_link(const char *host) {
+    LDRoute route = {0};
+    struct in_addr peer;
+    if (!ld_valid_host(host) || inet_pton(AF_INET, host, &peer) != 1 || ld_route(host).direct) return route;
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces)) return route;
+    for (struct ifaddrs *it = interfaces; it && !route.index; it = it->ifa_next) {
+        if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET || !it->ifa_netmask ||
+            !(it->ifa_flags & IFF_UP) || (it->ifa_flags & IFF_LOOPBACK) || tunnel_interface(it)) continue;
+        uint32_t own = ((struct sockaddr_in *)it->ifa_addr)->sin_addr.s_addr;
+        uint32_t mask = ((struct sockaddr_in *)it->ifa_netmask)->sin_addr.s_addr;
+        if (!mask || own == peer.s_addr || ((own ^ peer.s_addr) & mask)) continue;
+        route.index = if_nametoindex(it->ifa_name);
+        route.direct = route.index != 0;
+    }
+    freeifaddrs(interfaces);
+    return route;
+}
+
+static bool same_route(LDRoute a, LDRoute b) {
+    return a.index == b.index && a.tunnel == b.tunnel && a.direct == b.direct;
+}
+
+static bool link_routed(const char *host, LDRoute expected) {
+    return expected.index && !expected.away && same_route(ld_route_link(host), expected);
+}
+
 static bool still_routed(const char *host, LDRoute expected) {
     if (expected.away) return !expected.index && expected.tunnel;
     if (!expected.index) return false;
-    LDRoute current = ld_route(host);
-    return current.index == expected.index && current.tunnel == expected.tunnel && current.direct == expected.direct;
+    return same_route(ld_route(host), expected) || link_routed(host, expected);
 }
 
 int ld_away_validate(const uint8_t *file, size_t size, const char *host) {
@@ -632,6 +665,7 @@ LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16
     memcpy(info.morning, key16, sizeof(info.morning));
     LDSession *s = prepare_playback(&info, route.away, callbacks);
     if (!s) return NULL;
+    if (link_routed(host, route)) s->stream.ld_bound_if = route.index;
     if (chiaki_session_start(&s->stream) != CHIAKI_ERR_SUCCESS) {
         destroy(s);
         return NULL;

@@ -128,7 +128,7 @@ The first real sign-in is the owner's to run. The setup form, the browser step a
 
 ### WireGuard
 
-Run `Scripts/away.sh test` for the encrypted local test, `Scripts/away.sh race` for race instrumentation and `swift test -j 4 --filter AwayTests` for synthetic imports, route choice, request budgets and aggregate privacy. Two temporary WireGuard peers exchange synthetic traffic over loopback with fresh random keys. No real router, PS5 or saved credentials participate. The full check also exercises the playback summarizer. Only a request category and bitrate enter its new stream request list.
+`swift test -j 4 --filter testHomeConsoleBehindASystemVPNRoute` covers a console whose home address a system VPN routes elsewhere. Run `Scripts/away.sh test` for the encrypted local test, `Scripts/away.sh race` for race instrumentation and `swift test -j 4 --filter AwayTests` for synthetic imports, route choice, request budgets and aggregate privacy. Two temporary WireGuard peers exchange synthetic traffic over loopback with fresh random keys. No real router, PS5 or saved credentials participate. The full check also exercises the playback summarizer. Only a request category and bitrate enter its new stream request list.
 
 For local setup the installed app can also accept a bounded export on standard input with `--import-away`. This explicit mode only adds a new Keychain entry. It requires an existing pairing, refuses replacement, opens no connection, and exits. Never put secrets in arguments, scripts, output or Git. Use the in-app menu for replacement and removal. Keep testing data synthetic.
 
