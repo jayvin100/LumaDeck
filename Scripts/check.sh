@@ -7,6 +7,7 @@ Scripts/away.sh test
 Experiments/PSN/check.sh
 python3 -B Experiments/Playback/test_summary.py
 python3 -B Experiments/Playback/test_payload.py
+python3 -B Experiments/Presentation/spacing.py --test
 swift test -j 4
 Experiments/Audio/check.sh
 Experiments/Audio/receiver.sh

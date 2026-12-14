@@ -8,9 +8,12 @@ profile="${4:-steady}"
 delay="${5:-12}"
 test "$#" -le 5
 case "$quality" in Direct|Spatial|Advanced|Playback|Packed|Directional|Hybrid) ;; *) exit 2;; esac
-case "$schedule" in arrival|link|target|split|split-target|fresh|minimum|duo|split-duo|split-duo-target|hint|hint120|unsynced|unsynced-duo) ;; *) exit 2;; esac
-case "$profile" in steady|jitter|burst|paired|staggered|steady60|steady5994|jitter60|jitter5994) ;; *) exit 2;; esac
-case "$delay" in [1-9]|[12][0-9]|3[0-3]|13.5) ;; *) exit 2;; esac
+case "$schedule" in arrival|link|target|split|split-target|fresh|minimum|duo|split-duo|split-duo-target|hint|hint120|unsynced|unsynced-duo|hold-small|hold-all|timed) ;; *) exit 2;; esac
+case "$profile" in steady|jitter|burst|paired|staggered|steady60|steady5994|jitter60|jitter5994|live5994) ;; *) exit 2;; esac
+case "$delay" in [1-9]|[12][0-9]|3[0-3]|12.5|13.5) ;; *) exit 2;; esac
+# The mixed fixture unless LUMADECK_LAB_CLIP names another generated clip.
+clip="${LUMADECK_LAB_CLIP:-fixture}"
+case "$clip" in fixture|motion|repeat30|reference) ;; *) exit 2;; esac
 case "$mode" in
   verify|build|test) ;;
   bench|compare) test "${LUMADECK_BENCHMARK:-}" = 1 ;;
@@ -21,6 +24,10 @@ dst=.build/presentation
 mkdir -p "$dst"
 if [[ "$mode" != test ]]; then
     test -s .build/fixture.hevc || Scripts/fixture.sh
+    case "$clip" in
+      motion|repeat30) test -s ".build/$clip.hevc" || python3 Scripts/fixture.py ".build/$clip.hevc" "--$clip" ;;
+      reference) test -s .build/reference.hevc ;;
+    esac
     Scripts/neural.sh
     cp -R "$src/Resources/Neural" "$src/Resources/Video.metal" "$dst/"
 fi
@@ -32,10 +39,10 @@ xcrun swiftc -O -D LUMADECK_LAB -swift-version 5 -target arm64-apple-macosx27.2 
 case "$mode" in
   build) exit 0 ;;
   test) exec "$dst/present" test ;;
-  verify) exec "$dst/present" verify "$quality" "$schedule" .build/fixture.hevc "$profile" "$delay" ;;
+  verify) exec "$dst/present" verify "$quality" "$schedule" ".build/$clip.hevc" "$profile" "$delay" ;;
 esac
 run_trial() {
-    Scripts/idle-gate.swift -- "$dst/present" bench "$1" "$2" .build/fixture.hevc "$profile" "$delay"
+    Scripts/idle-gate.swift -- "$dst/present" bench "$1" "$2" ".build/$clip.hevc" "$profile" "$delay"
 }
 if [[ "$mode" == compare ]]; then
     run_trial "$quality" arrival

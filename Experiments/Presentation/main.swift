@@ -16,12 +16,15 @@ final class DecoderInput: @unchecked Sendable {
     private let decoder: VideoDecoder
     private let count: Int
     private let profile: Profile
+    private let admit: (Int, Int, Bool) -> Void
     private let queue = DispatchQueue(label: "LumaDeck.Presentation.Input", qos: .userInteractive)
 
-    init(_ decoder: VideoDecoder, count: Int, profile: Profile) {
+    /// `admit` receives each picture's index, encoded size and keyframe flag just after its arrival is stamped.
+    init(_ decoder: VideoDecoder, count: Int, profile: Profile, admit: @escaping (Int, Int, Bool) -> Void) {
         self.decoder = decoder
         self.count = count
         self.profile = profile
+        self.admit = admit
     }
 
     func start(_ player: Replay, ended: @escaping @Sendable () -> Void) {
@@ -36,8 +39,11 @@ final class DecoderInput: @unchecked Sendable {
                     let result = mach_wait_until(deadline)
                     if result != KERN_SUCCESS && result != KERN_ABORTED { stop("Source clock failed") }
                 }
-                guard player.withUnit(at: index, { decoder.push($0, arrival: CACurrentMediaTime()) })
-                else { stop("Decoder stopped during replay") }
+                guard player.withUnit(at: index, { unit in
+                    let arrival = CACurrentMediaTime()
+                    admit(index, unit.count, SizeRule.keyframe(unit))
+                    return decoder.push(unit, arrival: arrival)
+                }) else { stop("Decoder stopped during replay") }
             }
             decoder.finish()
             ended()
@@ -50,8 +56,13 @@ struct Load: Encodable {
     let deviceUtilizationPercent: Int?
     let peakResidentBytes: Int64
     let seconds, cpuSeconds: Double
+    let lowPower, pointerMoved: Bool
+    let headroom: Float
 
-    init() {
+    init(headroom: Float, pointerMoved: Bool) {
+        self.headroom = headroom
+        self.pointerMoved = pointerMoved
+        lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         seconds = CACurrentMediaTime()
         thermal = ProcessInfo.processInfo.thermalState.rawValue
         var usage = rusage()
@@ -97,6 +108,8 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
     private let verifyHandoff = ProcessInfo.processInfo.environment["LUMADECK_LAB_HANDOFF"] == "1"
     private var headroom: () -> Void = {}
     private var lastHeadroom: Float = 0
+    private var lastPointer: NSPoint?
+    private let recordPath = ProcessInfo.processInfo.environment["LUMADECK_LAB_RECORD"]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let trial = Trial(args), args[1] == "verify" || (bench && ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1"),
@@ -252,10 +265,16 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             }
             renderer.labSplit = trial.schedule.early
             renderer.labKeepFresh = trial.schedule == .fresh
-            renderer.labMinimumDuration = trial.minimumMS.map { $0 / 1000 }
+            if trial.schedule == .holdSmall, let hold = trial.minimumMS {
+                renderer.labMinimumDurationFor = { delivery.hold($0) ? hold / 1000 : nil }
+            } else {
+                renderer.labMinimumDuration = trial.minimumMS.map { $0 / 1000 }
+            }
             renderer.labDiscardedGPU = { delivery.discard($0, $1) }
             if let delay = trial.targetDelayMS {
-                renderer.labPresentationTime = { delivery.target($0, delayMS: delay, now: CACurrentMediaTime()) }
+                renderer.labPresentationTime = trial.schedule == .sourceTimed
+                    ? { delivery.sourceTarget($0, delayMS: delay, now: CACurrentMediaTime()) }
+                    : { delivery.target($0, delayMS: delay, now: CACurrentMediaTime()) }
             }
             let source = Feed(renderer, delivery, onTick: trial.schedule == .link)
             feed = source
@@ -268,7 +287,9 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             }
             let decoder = VideoDecoder(generation: 1, measure: measure, output: { source.offer($0) },
                                        failure: { stop($0) })
-            let input = DecoderInput(decoder, count: warmup + n, profile: trial.profile)
+            let input = DecoderInput(decoder, count: warmup + n, profile: trial.profile) {
+                delivery.admit(index: $0, bytes: $1, keyframe: $2)
+            }
             var options: ProcessInfo.ActivityOptions = [.userInitiated, .idleDisplaySleepDisabled]
             if setup.latencyCritical { options.insert(.latencyCritical) }
             activity = ProcessInfo.processInfo.beginActivity(options: options, reason: "Offline presentation experiment")
@@ -316,7 +337,10 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             shell?.trialBadge(label)
             badge?.stringValue = "   " + label + "   "
         }
-        samples.append(Load())
+        // A pointer that moves over the video can change how the system presents it.
+        let pointer = NSEvent.mouseLocation
+        samples.append(Load(headroom: lastHeadroom, pointerMoved: lastPointer.map { $0 != pointer } ?? false))
+        lastPointer = pointer
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.sample() }
     }
 
@@ -331,6 +355,8 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         let systemToneMap: Bool
         let headroom: Float
         let nominalRefreshHz: Double?
+        /// The display's reported update step and refresh limits. Not a measurement of what it did.
+        let displayStepMS, minimumRefreshMS, maximumRefreshMS: Double?
         let linkPeriodMS: Timing.Summary
         let samples: [Load]
     }
@@ -368,11 +394,19 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
                                 displaySync: layer.displaySyncEnabled,
                                 systemToneMap: setup.systemToneMap, headroom: lastHeadroom,
                                 nominalRefreshHz: rate,
+                                displayStepMS: window.screen.map { 1000 * $0.displayUpdateGranularity },
+                                minimumRefreshMS: window.screen.map { 1000 * $0.minimumRefreshInterval },
+                                maximumRefreshMS: window.screen.map { 1000 * $0.maximumRefreshInterval },
                                 linkPeriodMS: linkPeriod.summary,
                                 samples: samples.filter { span.contains($0.seconds) })
             let encoder = JSONEncoder()
             encoder.outputFormatting = .sortedKeys
             guard let data = try? encoder.encode(result) else { stop("Encoding failed") }
+            if let recordPath {
+                // Times and sizes only, written after the last presentation callback.
+                do { try feed.delivery.record().write(toFile: recordPath, atomically: true, encoding: .utf8) }
+                catch { stop("Could not write the picture record") }
+            }
             print(String(decoding: data, as: UTF8.self))
         } else {
             print("Verified \(args[2]) \(args[3]) \(trial.profile.rawValue) callback accounting on a \(Int(extent.width))×\(Int(extent.height)) drawable, fullscreen \(setup.fullscreen).")
@@ -393,6 +427,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
 if CommandLine.arguments.dropFirst() == ["test"] {
     Trial.verify()
     Delivery.verifyAccounting()
+    SpacingChecks.verify()
     print("Verified presentation schedules, input profiles and frame accounting.")
     exit(0)
 }

@@ -8,18 +8,56 @@ final class Delivery: @unchecked Sendable {
         var discardedGPU = 0.0
         var waitMS = 0.0, gpuEnd = 0.0
         var decoded = false, replaced = false, submitted = false, skipped = false, rejected = false
-        var targeted = false, lateTarget = false
+        var targeted = false, lateTarget = false, afterWait = false
+        var picture = PictureRecord()
     }
     private let lock = NSLock()
     private var slots: [Source]
     private let warmup: Int
 
     private let profile: Profile
+    private var rule = SizeRule()
+    private var clock: SourceClock
 
     init(warmup: Int, count: Int, profile: Profile = .steady) {
         self.profile = profile
         self.warmup = warmup
+        clock = SourceClock(period: profile.period)
         slots = Array(repeating: Source(), count: count + warmup)
+    }
+
+    /// Before decode: the encoded size decides the picture's class.
+    func admit(index: Int, bytes: Int, keyframe: Bool) {
+        lock.withLock {
+            guard slots.indices.contains(index), slots[index].picture.bytes == 0, bytes > 0 else { stop("Invalid admission") }
+            slots[index].picture.bytes = bytes
+            slots[index].picture.keyframe = keyframe
+            slots[index].picture.small = rule.small(bytes: bytes, keyframe: keyframe)
+        }
+    }
+
+    /// Whether the preceding picture must be held before this one. Counted once per presented picture.
+    func hold(_ sequence: UInt64) -> Bool {
+        lock.withLock {
+            let i = Int(sequence - 1)
+            guard slots[i].picture.bytes > 0, !slots[i].picture.held else { stop("Invalid hold") }
+            slots[i].picture.held = slots[i].picture.small
+            return slots[i].picture.small
+        }
+    }
+
+    /// A presentation time on the fitted source clock. Uses arrivals up to this picture only.
+    func sourceTarget(_ sequence: UInt64, delayMS: Double, now: Double) -> Double {
+        lock.withLock {
+            let i = Int(sequence - 1)
+            guard slots[i].arrival > 0, !slots[i].targeted else { stop("Invalid target") }
+            // Only before the first large picture, which opens every clip.
+            let time = (clock.time(of: sequence) ?? slots[i].arrival) + delayMS / 1000
+            slots[i].targeted = true
+            slots[i].lateTarget = now >= time
+            slots[i].picture.target = time
+            return time
+        }
     }
 
     // Anchor warmup and measurement separately, so a slow cold decoder setup
@@ -49,17 +87,25 @@ final class Delivery: @unchecked Sendable {
             case .received:
                 guard slots[i].arrival == 0 else { stop("Duplicate arrival") }
                 slots[i].arrival = arrival
-            case .decoded: slots[i].decoded = true
+                if slots[i].picture.bytes > 0, !slots[i].picture.small { clock.observe(sequence, arrival: arrival) }
+            case .decoded:
+                slots[i].decoded = true
+                slots[i].picture.decoded = CACurrentMediaTime()
             case .replaced: slots[i].replaced = true
             case .replacedAfterWait(let wait):
                 slots[i].replaced = true
+                slots[i].afterWait = true
                 slots[i].waitMS = wait
-            case .submitted: slots[i].submitted = true
+            case .submitted:
+                slots[i].submitted = true
+                slots[i].picture.submitted = CACurrentMediaTime()
             case .completed(let ms, let wait, let end):
                 guard ms.isFinite, ms > 0 else { stop("GPU timing unavailable") }
                 slots[i].gpu = ms
                 slots[i].waitMS = wait
                 slots[i].gpuEnd = end
+                // One command buffer on every spacing arm, so its start is exact.
+                slots[i].picture.gpuStart = end - ms / 1000
             case .skipped: slots[i].skipped = true
             case .presented(let at):
                 guard slots[i].shown == 0, at.isFinite, at > arrival else { stop("Invalid presentation") }
@@ -89,6 +135,25 @@ final class Delivery: @unchecked Sendable {
             else if gpuEnd <= arrival || gpuEnd > shown || !gpuEnd.isFinite { unknown += 1 }
             else if gpuEnd > deadline { gpuFinishedLate += 1 }
             else { displayedLateAfterGPU += 1 }
+        }
+    }
+
+    /// The per-picture record, warm-up included and marked. Call after `report()` succeeds.
+    func record() -> String {
+        lock.withLock {
+            var text = PictureRecord.header
+            text.reserveCapacity(slots.count * 128)
+            for (index, f) in slots.enumerated() {
+                let p = f.picture
+                let outcome = f.shown > 0 ? "shown" : f.skipped ? "skipped" : f.rejected ? "rejected"
+                    : f.afterWait ? "replaced-after-wait" : f.replaced ? "replaced" : "unknown"
+                let kind = p.bytes == 0 ? "" : p.small ? "small" : "large"
+                text += "\(index + 1),\(index < warmup ? 0 : 1),\(p.bytes),\(p.keyframe ? 1 : 0),\(kind),"
+                text += [f.arrival, p.decoded, p.submitted, p.gpuStart, f.gpuEnd, f.shown, p.target]
+                    .map(PictureRecord.time).joined(separator: ",")
+                text += ",\(p.held ? 1 : 0),\(f.submitted || f.afterWait ? String(format: "%.3f", f.waitMS) : ""),\(outcome)\n"
+            }
+            return text
         }
     }
 
@@ -158,6 +223,40 @@ final class Delivery: @unchecked Sendable {
         guard let long = replay.report(), long.scheduledOnePeriod == 2160, long.withinOnePeriod == 2160,
               long.displayGrid120Hz.two == 2159, long.maxProfileErrorMS < 1e-6,
               abs(long.maxSourceLatenessMS - 6) < 1e-6 else { stop("Fractional accounting self-test failed") }
+
+        // Spacing arms: classes from sizes, a hold on small pictures only, a
+        // fitted target and one record row per picture.
+        let spaced = Delivery(warmup: 2, count: 4, profile: .live5994)
+        let sizes = [130_000, 1_500, 29_000, 1_400, 30_000, 1_600]
+        var targets = [Double]()
+        for (index, bytes) in sizes.enumerated() {
+            let seq = UInt64(index + 1)
+            let arrival = 50 + Double(Profile.live5994.deadlineNS(at: index)) / 1e9
+            spaced.admit(index: index, bytes: bytes, keyframe: index == 0)
+            spaced.record(.received, seq, arrival)
+            spaced.record(.decoded, seq, arrival)
+            if index == 3 { spaced.record(.replaced, seq, arrival); continue }
+            guard spaced.hold(seq) == (index == 5) else { stop("Hold rule self-test failed") }
+            targets.append(spaced.sourceTarget(seq, delayMS: 17, now: arrival + (index == 4 ? 0.03 : 0.005)))
+            spaced.record(.submitted, seq, arrival)
+            spaced.record(.completed(gpuMS: 4, waitMS: 0.5, gpuEnd: arrival + 0.009), seq, arrival)
+            spaced.record(index == 2 ? .skipped : .presented(at: arrival + 0.018), seq, arrival)
+        }
+        let rows = spaced.record().split(separator: "\n").map { $0.split(separator: ",", omittingEmptySubsequences: false) }
+        let first = 50 + Double(Profile.live5994.deadlineNS(at: 0)) / 1e9
+        guard let s = spaced.report(), s.due == 4, s.presented == 2, s.skipped == 1, s.replaced == 1,
+              s.targeted == 3, s.lateTargets == 1, rows.count == 7, rows.allSatisfy({ $0.count == 15 }),
+              rows[0].joined(separator: ",") + "\n" == PictureRecord.header,
+              // Picture two has no large reference yet, so only the later refinements are small.
+              rows[1...].map({ String($0[4]) }) == ["large", "large", "large", "small", "large", "small"],
+              rows[1...].map({ String($0[1]) }) == ["0", "0", "1", "1", "1", "1"],
+              rows[1...].map({ String($0[14]) }) == ["shown", "shown", "skipped", "replaced", "shown", "shown"],
+              rows[1][3] == "1", rows[2][3] == "0", rows[4][7].isEmpty, rows[4][11].isEmpty, rows[4][13].isEmpty,
+              rows[6][12] == "1", rows[5][12] == "0", rows[3][13] == "0.500",
+              abs(Double(rows[3][9])! - Double(rows[3][8])! - 0.004) < 2e-6,
+              abs(targets[0] - (first + 0.017)) < 1e-9,
+              // The refinement's target is one source period after its picture's.
+              abs(targets[4] - targets[3] - Profile.live5994.period) < 1e-9 else { stop("Spacing record self-test failed") }
     }
 
     func report() -> Report? {

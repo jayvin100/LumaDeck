@@ -145,6 +145,8 @@ final class Renderer: @unchecked Sendable {
     var labKeepFresh = false
     var labHoldDrawableAt: UInt64?
     var labMinimumDuration: CFTimeInterval?
+    /// Per picture: how long the preceding picture must have been on screen, or nil to present at once.
+    var labMinimumDurationFor: ((UInt64) -> CFTimeInterval?)?
     var labDiscardedGPU: ((UInt64, Double) -> Void)?
     #endif
 
@@ -441,7 +443,7 @@ final class Renderer: @unchecked Sendable {
                 self?.finished()
             }
             #if LUMADECK_LAB
-            if let duration = labMinimumDuration {
+            if let duration = labMinimumDuration ?? labMinimumDurationFor?(sequence) {
                 command.present(drawable, afterMinimumDuration: duration)
             } else if let target = labPresentationTime?(sequence) {
                 command.present(drawable, atTime: target)

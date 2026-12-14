@@ -40,8 +40,15 @@ enum Schedule: String {
     /// Immediate arrival without waiting for the display's sync point.
     case unsynced
     case unsyncedDuo = "unsynced-duo"
+    /// Picture spacing arms. Hold the preceding picture on screen for a minimum
+    /// time before a small picture only, or before every picture.
+    case holdSmall = "hold-small"
+    case holdAll = "hold-all"
+    /// Present at a source time fitted to the arrivals of new pictures, plus a fixed delay.
+    case sourceTimed = "timed"
 
-    var timed: Bool { self == .target || self == .splitTarget || self == .splitDuoTarget }
+    var timed: Bool { self == .target || self == .splitTarget || self == .splitDuoTarget || self == .sourceTimed }
+    var holds: Bool { self == .minimum || self == .holdAll || self == .holdSmall }
     var early: Bool { self == .split || self == .splitTarget || self == .splitDuo || self == .splitDuoTarget }
     var doubleBuffered: Bool { self == .duo || self == .splitDuo || self == .splitDuoTarget || self == .unsyncedDuo }
     var displaySync: Bool { self != .unsynced && self != .unsyncedDuo }
@@ -54,16 +61,35 @@ enum Schedule: String {
 enum Profile: String {
     case steady, jitter, burst, paired, staggered
     case steady60, steady5994, jitter60, jitter5994
+    /// The arrival pattern of a live 30-in-60 stream: 59.94 pictures a second,
+    /// 19.0 ms into each new picture and 14.4 ms into its refinement, with
+    /// about 1 ms of repeatable jitter on each kind of interval.
+    case live5994
 
     private var clockNS: UInt64 {
-        self == .steady5994 || self == .jitter5994 ? 1_001_000_000 : 1_000_000_000
+        self == .steady5994 || self == .jitter5994 || self == .live5994 ? 1_001_000_000 : 1_000_000_000
     }
     var period: Double { Double(clockNS) / 60_000_000_000 }
     var measuredCount: Int {
         switch self {
         case .steady60, .steady5994, .jitter60, .jitter5994: return 2160
+        // 26 passes of the clip: 1,560 new pictures on the repeat-30 input.
+        case .live5994: return 3120
         default: return 600
         }
+    }
+
+    /// Zero-mean, bounded and a pure function of the index, so every run sees
+    /// the same arrivals. Four summed 16-bit uniforms: SD 0.707 ms per arrival,
+    /// which is 1 ms on the interval between two arrivals, within ±2.45 ms.
+    static func liveJitterMicroseconds(at index: Int) -> Int {
+        var z = UInt64(index) &* 0x9E37_79B9_7F4A_7C15 &+ 0x4C55_4D41_4445_434B // fixed seed
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        z ^= z >> 31
+        let sum = (0..<4).reduce(0) { $0 + Int((z >> (16 * UInt64($1))) & 0xFFFF) }
+        let unit = Double(sum) / 65535 - 2 // variance 1/3
+        return Int((unit * 707.107 * 3.0.squareRoot()).rounded())
     }
 
     // The anchor is an actual arrival. Remove any injected delay there
@@ -96,6 +122,11 @@ enum Profile: String {
         case .burst:
             // Once per half-second compress a pair to ~2.7 ms apart.
             return index % 30 == 14 ? 14_000 : 0
+        case .live5994:
+            // Even pictures are new, odd ones follow 14.4 ms later, which
+            // leaves 18.97 ms to the next new picture. The 5 ms base keeps
+            // every delay positive.
+            return (index.isMultiple(of: 2) ? 5000 : 2717) + Self.liveJitterMicroseconds(at: index)
         }
     }
 }
@@ -114,7 +145,7 @@ struct Trial {
         self.schedule = schedule
         self.profile = profile
         targetDelayMS = schedule.timed ? ms : nil
-        minimumMS = schedule == .minimum ? ms : nil
+        minimumMS = schedule.holds ? ms : nil
     }
 
     static func verify() {
@@ -154,6 +185,17 @@ struct Trial {
               Trial(base + ["jitter", "nan"]) == nil, Trial(base + ["burst", "34"]) == nil else {
             stop("Trial parsing self-test failed")
         }
+        let spacing = ["present", "bench", "Playback", "hold-small", "repeat30", "live5994", "12.5"]
+        func arm(_ schedule: String, _ ms: String) -> Trial? { Trial(spacing[..<3] + [schedule] + spacing[4..<6] + [ms]) }
+        guard let small = Trial(spacing), small.schedule == .holdSmall, small.minimumMS == 12.5,
+              small.targetDelayMS == nil, small.profile == .live5994, !small.schedule.timed, !small.schedule.early,
+              small.schedule.displaySync, !small.schedule.doubleBuffered, !small.schedule.requestsLink,
+              let all = arm("hold-all", "12.5"), all.schedule == .holdAll, all.minimumMS == 12.5,
+              let timed = arm("timed", "17"), timed.schedule == .sourceTimed, timed.schedule.timed,
+              timed.targetDelayMS == 17, timed.minimumMS == nil, !timed.schedule.early,
+              !Schedule.arrival.holds, Schedule.minimum.holds, !Schedule.target.holds,
+              Profile.live5994.measuredCount == 3120, Profile.live5994.period == Profile.steady5994.period
+        else { stop("Spacing arm parsing self-test failed") }
         guard Profile.steady60.deadlineNS(at: 2160) == 36_000_000_000,
               Profile.steady5994.deadlineNS(at: 2160) == 36_036_000_000,
               Profile.jitter60.microseconds(at: 120) == 1000,
