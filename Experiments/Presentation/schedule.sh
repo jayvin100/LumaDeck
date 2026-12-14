@@ -10,7 +10,7 @@ delay="${3:-12}"
 quality="${4:-Playback}"
 first="${5:-fixture}"
 case "$first" in fixture|reference) ;; *) exit 2;; esac
-case "$candidate" in link|target|split|split-target|fresh|minimum|duo|split-duo|split-duo-target|hint|hint120) ;; *) exit 2;; esac
+case "$candidate" in link|target|split|split-target|fresh|minimum|duo|split-duo|split-duo-target|hint|hint120|unsynced|unsynced-duo) ;; *) exit 2;; esac
 Experiments/Presentation/run.sh build "$quality" "$candidate" "$profile" "$delay"
 test -s .build/motion.hevc || python3 Scripts/fixture.py .build/motion.hevc --motion
 shasum -a 256 ".build/$first.hevc" .build/motion.hevc

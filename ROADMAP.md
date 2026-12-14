@@ -15,7 +15,7 @@
 
 ## Highest-value next steps
 
-**Local play comes first while the owner is home.** Confirm one ordinary Build 14 session at home, then continue the playback work below.
+**Local play comes first while the owner is home.** Build 15 is installed with direct display, its own highlight roll-off and an 80,000 kbit/s home request. Next: the owner judges it on the laptop screen. Then test the remedies for the two system causes of stalls, [AWDL periods](BENCHMARKS.md#link-stalls) and [brightness ramps](BENCHMARKS.md#owners-session--2059-to-2129), and find out why Game Mode slows the GPU, since it also stops the widget sync that starts most AWDL periods.
 
 **Away play waits for the next trip.** The [PSN implementation](Experiments/PSN/README.md) shares the native player and handles one-time console selection, the final local recheck and joined stop. Sign-in follows chiaki-ng's flow with client values the owner enters once. The real sign-in, device list and console request work. The [direct connection](BENCHMARKS.md#psn-sign-in-with-the-chiaki-ng-flow) has not. Ask for one Connect away from home, then separate awake, standby, busy-console, hotspot, Wi-Fi and return-to-LAN tests. Keep the [router-only check](TESTING.md#router-only-check) independent. A PSN sign-in does not require a router export.
 

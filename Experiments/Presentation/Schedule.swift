@@ -4,8 +4,15 @@ import Foundation
 /// Activity can be matched across both to isolate its effect.
 struct DisplaySetup {
     let fullscreen, latencyCritical: Bool
+    /// `system` hands highlights to the system tone mapper, as builds through 14 did.
+    let systemToneMap: Bool
 
     init?(_ environment: [String: String]) {
+        switch environment["LUMADECK_LAB_OUTPUT"] ?? "own" {
+        case "own": systemToneMap = false
+        case "system": systemToneMap = true
+        default: return nil
+        }
         switch environment["LUMADECK_LAB_SURFACE"] ?? "borderless" {
         case "borderless": fullscreen = false
         case "fullscreen": fullscreen = true
@@ -30,10 +37,14 @@ enum Schedule: String {
     case duo, hint, hint120
     case splitDuo = "split-duo"
     case splitDuoTarget = "split-duo-target"
+    /// Immediate arrival without waiting for the display's sync point.
+    case unsynced
+    case unsyncedDuo = "unsynced-duo"
 
     var timed: Bool { self == .target || self == .splitTarget || self == .splitDuoTarget }
     var early: Bool { self == .split || self == .splitTarget || self == .splitDuo || self == .splitDuoTarget }
-    var doubleBuffered: Bool { self == .duo || self == .splitDuo || self == .splitDuoTarget }
+    var doubleBuffered: Bool { self == .duo || self == .splitDuo || self == .splitDuoTarget || self == .unsyncedDuo }
+    var displaySync: Bool { self != .unsynced && self != .unsyncedDuo }
     var requestsLink: Bool { self == .link || self == .hint || self == .hint120 }
     var minimumHz: Float { self == .hint120 ? 120 : 60 }
 }
@@ -114,6 +125,8 @@ struct Trial {
               DisplaySetup(critical)?.latencyCritical == true,
               DisplaySetup(["LUMADECK_LAB_ACTIVITY": "playback"])?.latencyCritical == false,
               DisplaySetup(["LUMADECK_LAB_SURFACE": "typo"]) == nil,
+              !baseline.systemToneMap, DisplaySetup(["LUMADECK_LAB_OUTPUT": "system"])?.systemToneMap == true,
+              DisplaySetup(["LUMADECK_LAB_OUTPUT": "typo"]) == nil,
               DisplaySetup(["LUMADECK_LAB_ACTIVITY": "typo"]) == nil,
               baseline.accepts(CGSize(width: 3024, height: 1964)),
               !baseline.accepts(CGSize(width: 3024, height: 1890)),
@@ -131,6 +144,8 @@ struct Trial {
               !Schedule.duo.early, Schedule.duo.doubleBuffered, Schedule.hint.requestsLink,
               Schedule.hint.minimumHz == 60, Schedule.hint120.minimumHz == 120,
               Schedule.hint120.requestsLink, !Schedule.hint120.timed, !Schedule.hint120.early,
+              Schedule.arrival.displaySync, !Schedule.unsynced.displaySync, !Schedule.unsynced.doubleBuffered,
+              !Schedule.unsyncedDuo.displaySync, Schedule.unsyncedDuo.doubleBuffered, !Schedule.unsynced.timed,
               Trial(["present", "verify", "Playback", "hint120", "fixture"])?.schedule == .hint120,
               !Schedule.arrival.requestsLink, Trial(minimum)?.minimumMS == 13.5, Trial(minimum)?.targetDelayMS == nil,
               Trial(base)?.profile == .steady, Trial(base)?.targetDelayMS == nil,

@@ -62,13 +62,13 @@ final class AwayTests: XCTestCase {
         }
     }
 
-    func testHomeRequestUnchangedAndAwayBounded() {
+    func testHomeRequestFixedAndAwayBounded() {
         var route = LDRoute()
         route.index = 12345
         route.direct = true
         let home = StreamRequest(route: route, metered: true, retryLimit: 8000)
-        XCTAssertEqual(home.kbps, 40000)
-        XCTAssertEqual(home.retryLimit(frames: 1000, lost: 30, failedRepairs: 4), 40000)
+        XCTAssertEqual(home.kbps, 80000)
+        XCTAssertEqual(home.retryLimit(frames: 1000, lost: 30, failedRepairs: 4), 80000)
         route.tunnel = true
         route.direct = false
         XCTAssertEqual(StreamRequest(route: route, metered: false, retryLimit: 40000).kbps, 20000)

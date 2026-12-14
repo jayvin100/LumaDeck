@@ -95,6 +95,8 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
     let warmup = 120
     var bench: Bool { args[1] == "bench" }
     private let verifyHandoff = ProcessInfo.processInfo.environment["LUMADECK_LAB_HANDOFF"] == "1"
+    private var headroom: () -> Void = {}
+    private var lastHeadroom: Float = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let trial = Trial(args), args[1] == "verify" || (bench && ProcessInfo.processInfo.environment["LUMADECK_BENCHMARK"] == "1"),
@@ -103,6 +105,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         self.mode = mode
         Trial.verify()
         Delivery.verifyAccounting()
+        ColorOutput.labSystemToneMap = setup.systemToneMap
         if setup.fullscreen {
             let shell = Shell()
             self.shell = shell
@@ -168,6 +171,8 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         start(view: shell.labSurface)
     }
 
+    @objc private func screenChanged() { headroom() }
+
     @objc private func leavingFullscreen(_ notification: Notification) {
         if !returningToDesktop { stop("Exited fullscreen during trial") }
     }
@@ -228,10 +233,19 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             guard player.count == 120 else { stop("Expected the generated fixture") }
             let renderer = try Renderer(layer: layer, measure: measure, failure: { _, message in stop(message) })
             renderer.reset(generation: 1)
+            headroom = { [weak self] in
+                guard let self else { return }
+                self.lastHeadroom = Float(self.window.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 0)
+                renderer.setHeadroom(self.lastHeadroom)
+            }
+            headroom()
+            NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
+                name: NSApplication.didChangeScreenParametersNotification, object: nil)
             if let candidate = Challenger(rawValue: args[2]), let device = layer.device {
                 renderer.labUpscale = try candidate.make(device)
             }
             if trial.schedule.doubleBuffered { layer.maximumDrawableCount = 2 }
+            layer.displaySyncEnabled = trial.schedule.displaySync
             if verifyHandoff {
                 guard !bench, trial.schedule == .arrival else { stop("Handoff injection requires verify arrival") }
                 renderer.labHoldDrawableAt = UInt64(warmup + 30)
@@ -296,6 +310,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
 
     func sample() {
         checkWindow()
+        headroom()
         if badgeLayout {
             let label = String(format: "Offline · %02d s", samples.count)
             shell?.trialBadge(label)
@@ -312,6 +327,9 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
         let badgeLayout, fullscreen, latencyCritical: Bool
         let drawableWidth, drawableHeight: Int
         let callbacks, drawableCount: Int
+        let displaySync: Bool
+        let systemToneMap: Bool
+        let headroom: Float
         let nominalRefreshHz: Double?
         let linkPeriodMS: Timing.Summary
         let samples: [Load]
@@ -337,6 +355,7 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
             for tick in activeTicks { linkPeriod.add(tick.period * 1000) }
             guard !trial.schedule.requestsLink || linkPeriod.count > 0 else { stop("Display link inactive") }
             guard !trial.schedule.doubleBuffered || layer.maximumDrawableCount == 2 else { stop("Drawable limit changed") }
+            guard layer.displaySyncEnabled == trial.schedule.displaySync else { stop("Display sync changed") }
             // Do not change the system display mode. A nominal rate, sometimes
             // zero, does not establish the spacing of actual presentations.
             let display = window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
@@ -346,6 +365,8 @@ final class DisplayTrial: NSObject, NSApplicationDelegate {
                                 badgeLayout: badgeLayout, fullscreen: setup.fullscreen, latencyCritical: setup.latencyCritical,
                                 drawableWidth: Int(extent.width), drawableHeight: Int(extent.height),
                                 callbacks: activeTicks.count, drawableCount: layer.maximumDrawableCount,
+                                displaySync: layer.displaySyncEnabled,
+                                systemToneMap: setup.systemToneMap, headroom: lastHeadroom,
                                 nominalRefreshHz: rate,
                                 linkPeriodMS: linkPeriod.summary,
                                 samples: samples.filter { span.contains($0.seconds) })

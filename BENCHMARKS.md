@@ -814,3 +814,140 @@ The missing identifier is the most likely cause. It is an inference. No reply st
 **First session on the bound path.** At the owner's request the agent quit LumaDeck, installed tree `1dc72fcb` as build 14 and opened it at 19:25. The installed executable matches the package and the signature verified. With the VPN route still present, LumaDeck held one control connection and one stream socket within 18 seconds, both from the Wi-Fi address, and data was arriving. No PSN attempt was made. A bound TCP connection had reached the console beforehand, while the system route timed out. Picture, sound, input and timing were not checked by the agent. The owner's report is pending.
 
 **Cause of the route.** The route belongs to an old device entry in the owner's VPN account, created on 2026-12-06 and last online that morning. It is this Mac's earlier identity. The Mac registered again on 2026-12-14 with route acceptance on, so it began following its own former entry. Earlier builds would have failed the same way. At the owner's request the Mac stopped accepting VPN routes during that session. The route disappeared and the control connection and stream socket stayed up on Wi-Fi.
+
+## Build 15 · direct display
+
+2026-12-14 evening, at home. Mac on Wi-Fi 6 GHz, console wired. The owner approved the screen tests and the live checks and was at the controller for each live run. All lab visits used `Experiments/Presentation` in the production fullscreen window with the playback activity policy and no badge. Every gated series passed one idle preflight (CPU idle ≥93%, GPU ≤10%, nominal thermal, AC) and displayed every due picture with none replaced or skipped.
+
+### Sender pacing
+
+Per-section frame assembly time against payload rate is a straight line through the origin. The Build 12 baseline gives 0.4466 ms per Mbit/s (intercept −0.074 ms), the 19:25 Build 14 session 0.4430. That is a sender spreading each frame at 37.3 to 37.6 Mbit/s, close to the 40,000 kbit/s request. The console reported a mean target of 38.8 Mbit/s in both. Assembly therefore costs about 4.9 ms at 11 Mbit/s before the arrival stamp, and a frame much larger than its predecessor arrives late even when its first packet is on time.
+
+### Presentation without display sync (rejected)
+
+`unsynced` sets `displaySyncEnabled = false` and changes nothing else. Pooled over two visits per cell, 59.94 Hz input:
+
+| Clip · input | Arm | Within 25 ms | Arrival to display, mean ms | After GPU, mean ms | Spacing RMS ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Motion · steady | Synced | 4,258 of 4,320 | 21.16 | 7.32 | 3.09 |
+| Motion · steady | Unsynced | 4,319 of 4,320 | 18.45 | 4.43 | 0.90 |
+| Reference · steady | Synced | 4,241 of 4,320 | 19.74 | 7.24 | 3.16 |
+| Reference · steady | Unsynced | 4,320 of 4,320 | 16.83 | 4.38 | 0.99 |
+| Motion · jitter | Synced | 3,989 of 4,320 | 20.67 | 7.09 | 4.88 |
+| Motion · jitter | Unsynced | 4,320 of 4,320 | 17.32 | 3.72 | 3.73 |
+| Motion · paired | Synced | 623 of 1,200 | 23.81 | 7.37 | 8.04 |
+| Motion · paired | Unsynced | 1,200 of 1,200 | 19.74 | 3.50 | 7.14 |
+
+**The owner's eyes overruled these numbers.** On a clip of sweeping bars the synced arm was clean, the unsynced steady arm showed tearing, broken bars and judder, and the unsynced paired arm was worst. `presentedTime` cannot show a tear. Display sync stays on. The switch remains in the lab as a recorded failure. A 10-bit PQ drawable in place of half-float linear gave no benefit in the same series and was removed.
+
+### Why fullscreen was composited
+
+`MTL_HUD_ENABLED=1` names the display path. Read from a screen capture of the lab in native fullscreen on the built-in display, 3024×1898 drawable:
+
+| Layer setup | HUD |
+| --- | --- |
+| Builds through 14: extended linear half float, EDR on, `CAEDRMetadata.hdr10` | Composited |
+| The same with a 10-bit PQ drawable | Composited |
+| The same with the video view as the window's only content view | Composited |
+| EDR off, no metadata | Direct |
+| EDR on, no metadata | Direct |
+
+The system HDR10 tone mapper is what kept the layer in the compositor. The window hierarchy, pixel format and notch area did not matter. Build 14 live showed Composited as well.
+
+### Own highlight roll-off against the system tone mapper
+
+Build 15 sets no EDR metadata and rolls highlights off in `Video.metal` with the BT.2390 curve on the largest channel, fitted to the display's current headroom. It is off when the headroom reaches the stream's peak. Gated ABBA series, motion clip, immediate arrival, sync on, headroom 6.23, declared peak 1000 cd/m²:
+
+| Input | Arm | Within 25 ms | Arrival to display, mean ms | After GPU, mean ms | GPU mean ms | Spacing RMS ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Steady 59.94 | System, composited | 4,246 of 4,320 | 21.21 | 7.27 | 9.31 | 3.05 |
+| Steady 59.94 | Own, direct | 4,299 of 4,320 | 18.65 | 4.58 | 9.40 | 3.74 |
+| Jitter 59.94 | System, composited | 3,972 of 4,320 | 20.87 | 7.20 | 9.01 | 4.87 |
+| Jitter 59.94 | Own, direct | 4,312 of 4,320 | 18.20 | 4.53 | 9.01 | 4.90 |
+| Paired | System, composited | 783 of 1,200 | 22.78 | 6.58 | 8.93 | 6.16 |
+| Paired | Own, direct | 1,080 of 1,200 | 21.01 | 4.93 | 8.93 | 5.58 |
+
+The paired visits varied between repeats. Spacing on steady input was slightly less even on the direct path.
+
+**Picture.** HDR screen captures (`screencapture -H`) of a static chart, read as extended linear values where 1.0 is SDR white, at headroom 6.23:
+
+| Patch, cd/m² | Ideal | System, peak 1000 | Own, peak 1000 | System, peak 400 | Own, peak 400 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.5 | 0.005 | 0.0078 | 0.0050 | 0.0085 | 0.0050 |
+| 50 | 0.50 | 0.419 | 0.503 | 0.496 | 0.503 |
+| 100 | 1.00 | 0.817 | 1.000 | 1.006 | 1.000 |
+| 203 | 2.03 | 1.569 | 2.023 | 2.039 | 2.023 |
+| 400 | 4.00 | 2.867 | 4.004 | 4.003 | 4.004 |
+| 600 | 6.00 | 4.038 | 5.679 | 4.835 | 5.971 |
+| 800 | 8.00 | 5.186 | 6.189 | 5.271 | 6.233 |
+| 1000 | 10.00 | 6.217 | 6.222 | 5.555 | 6.233 |
+
+When the display cannot reach the declared peak, the system curve darkens the whole range (100 cd/m² white 18% lower) and keeps more highlight separation. The own curve leaves everything below about 500 cd/m² exact and compresses only above it. When the display reaches the declared peak the two agree within about 1% up to that peak. The system path also lifted near-black in both cases. Saturated BT.2020 patches kept their hue on both.
+
+**Live stream.** The PS5 stream declared no mastering or light-level metadata in any Build 15 section. LumaDeck treats it as 1000 cd/m². The display headroom during play was 16 after a ramp of a few seconds, so the roll-off was off and the picture matches Build 14 at this brightness. What the system mapper assumed for an undeclared stream is unknown.
+
+### Live checks
+
+Each row is one ordinary launch of two to three minutes with the owner playing. Sections are one minute. All ran on Wi-Fi with zero lost frames and zero repair failures.
+
+| Run | Request | Game Mode | HUD path | Video Mbit/s | GPU mean ms by section | Replaced by section | Within 25 ms of presented | Arrival to display, mean ms | After GPU, mean ms | Assembly, mean ms |
+| --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 20:22 Build 14 | 40,000 | Off | Composited | 8.0, 12.7, 12.5 | 7.95, 7.28, 7.50 | 109, 3, 10 | 91.6% | 20.39 | 8.50 | 4.84 |
+| 20:40 Build 15 | 40,000 | On | Direct | 11.3, 11.4, 11.8 | 11.21, 18.27, 17.27 | 78, 782, 203 | 73.1%, 27.6%, 39.8% | 22.15, 31.61, 29.79 | 5.74, 4.85, 4.75 | 4.98 to 5.15 |
+| 20:52 Build 15 | 40,000 | Off | Direct | 12.5, 7.8, 9.6 | 7.21, 7.01, 6.91 | 109, 0, 0 | 95.2%, 96.6%, 97.0% | 17.98, 16.45, 16.89 | 6.54, 5.73, 5.95 | 5.44, 3.40, 4.15 |
+| 20:55 Build 15 | 80,000 | Off | not captured | 9.1, 17.4 | 6.32, 7.59 | 305, 257 | 94.3%, 97.0% | 16.14, 17.44 | 6.33, 5.76 | 1.61, 3.31 |
+
+**Game Mode (rejected).** With `LSApplicationCategoryType` set to games and `LSSupportsGameMode`, the HUD reported Game Mode on, and GPU time for the same renderer rose to a 17 to 18 ms mean with a 31 ms p95 and a 39.5 ms maximum while the owner played heavy scenes. 22% of the second minute's pictures were replaced. Across 66 one-minute sections of Build 11 and 12 play the GPU p95 never passed 9.5 ms. The next run without the keys, on the same kind of scenes, stayed at 7.0 to 7.2 ms. Offline, a lab bundle with Game Mode on reproduced only a mild version on the motion clip (means of 9.0 to 12.1 ms against 9.0 to 9.4 ms without). The mechanism is not established. Build 15 ships without the keys.
+
+**80,000 kbit/s (open).** The console reported a 77.7 Mbit/s target and sent each frame at 88 to 94 Mbit/s. Assembly fell to 1.6 to 3.3 ms and the video rate rose to 17.4 Mbit/s in the second minute. Delivery gaps over 25 ms fell from 522 to 961 per minute to 193 to 347. The same run had a 28 second episode of roughly 100 ms stalls about once a second, with 170 audio gaps. One run cannot say whether the higher rate caused it, because the same stalls occur at 40,000. The request stays at 40,000.
+
+### Link stalls
+
+Sound and picture stalled in episodes of 10 to 100 seconds that evening: in the first seconds of most launches, during the 80,000 trial and again in the owner's later play. The system log explains them. Each episode is one period in which macOS switches the AWDL radio on. Every stalled section of the four live checks overlaps one, including the 80,000 trial (AWDL on from 20:56:22 to 20:56:54), so that stall was not caused by the rate. The Mac's link is on a 6 GHz channel and AWDL may not use 6 GHz under this country code, so the radio leaves the link for channels 6 and 149 in a 16-slot sequence of about one second (`[6 0 149 0 0 149 0 0 …]`). Replies to a 5 Hz router ping then arrive late in pairs 0.2 s apart every 1.1 s, 60 to 215 ms.
+
+| 20:15 to 21:30, system log | |
+| --- | --- |
+| AWDL periods | 23, on for about 950 s of 4,500 s |
+| Started by a widget-sync session from the owner's phone (`replicatord`, service `chrono`, advertised as `_asquic._udp` with the AWDL flag), about 32 s each | 19 |
+| Started by a nearby device of the owner's asking `rapportd` for AWDL (`_needsAWDL`, `_companion-link._tcp`), 63 to 86 s each | 4 |
+
+The sync connection itself runs over the normal Wi-Fi interface. The listener adds AWDL advertising for about 30 seconds on every session. Sessions came every four minutes for the first 17 minutes of the owner's play and then not for 11.6 minutes. The reason for the pause is not known.
+
+| Router ping at 5 Hz during the owner's play, first 7 minutes | Replies | Over 25 ms |
+| --- | ---: | ---: |
+| AWDL on | 501 | 103 (20.6%) |
+| AWDL off | 2,015 | 20 (1.0%) |
+
+Over the whole 29 minutes: 8,506 replies, none missing, median 2.76 ms, p99 74.8 ms, maximum 215 ms, 274 over 25 ms.
+
+All 20 late replies with AWDL off fall in one 10-second window at 21:03:20. That was a live Wi-Fi scan started by a `system_profiler` query from this investigation. Do not query Wi-Fi details or scan while a session runs.
+
+Game Mode stops the first trigger: with it on from 20:40:33 to 20:42:51 `replicatord` logged that Game Mode "prevents handshaking" and no AWDL period began. It was rejected for the GPU slowdown above. The app sends nothing on AWDL. AirDrop was already off. A sparse ping without a stream delayed 10 to 12% of replies beyond 50 ms, and a video service class gave no consistent change across four runs. The driver did report an "Infra Realtime" peer during the minutes with service-class pings and never during play. Whether that flag changes the AWDL schedule is untested. [Others report the same pattern on this hardware and OS](https://developer.apple.com/forums/thread/847171).
+
+Not yet tested: whether turning off iPhone widgets on the Mac stops the sync sessions, and whether a 5 GHz link on channel 149 makes the AWDL slots harmless.
+
+### Owner's session · 20:59 to 21:29
+
+Build 15, 40,000 kbit/s, Game Mode off, 30 one-minute sections, 1,787 s. Received 106,991 pictures and presented 102,720 (96.0%), 99,240 of them within 25 ms (96.6% of presented). Mean latency 17.24 ms, GPU 7.36 ms, GPU end to display 5.83 ms, decode 1.95 ms. No packet loss, no FEC failure, thermal state nominal. 4,242 pictures replaced, 29 skipped, 1,267 audio gaps, 873 overlapping A/V pauses. Sections grouped by what the system log shows in them:
+
+| Sections | Minutes | Within 25 ms | Latency, ms | GPU end to display, ms | Audio gaps | A/V pauses | Replaced | Input interval p99, ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AWDL on for part of the minute (227 s in all) | 11 | 94.7% | 17.02 | 5.81 | 1,200 | 818 | 3,901 | 92 to 104 |
+| Live Wi-Fi scan from this investigation | 1 | 96.3% | 17.77 | 5.97 | 63 | 54 | 305 | 96 |
+| Display brightness ramp | 4 | 92.8% | 18.35 | 6.64 | 3 | 1 | 18 | 29 to 31 |
+| None of these | 14 | 99.0% | 17.04 | 5.60 | 1 | 0 | 18 | 22 to 30 |
+
+**Brightness ramps.** Six bursts of 4 to 8 seconds showed pictures 15 ms later than usual (GPU end to display 20 to 24 ms, latency 31 to 34 ms, almost none within 25 ms) with normal GPU time, drawable wait and arrival. Each coincides with a 5-second ramp of the built-in display's brightness in the window server's log: the session's first seconds, then automatic brightness stepping between about 69 and 80 cd/m² SDR at 21:10:06, 21:10:33, 21:11:55, 21:28:37 and 21:28:47 with ambient light near 55 lux. No other burst occurred. This is a candidate cause for the unexplained display delay in Build 11. Whether turning automatic brightness off removes the bursts is untested.
+
+The owner's verdict on picture and feel is pending.
+
+### Home request of 80,000 against 40,000 kbit/s
+
+Back-to-back live runs after a restart of the Mac, same game, the owner playing on the television, 206 s each, no AWDL period in either. **The scenes were not matched:** the owner reports walking around during the 80,000 run and busier play during the 40,000 run. Only the pacing rate (frame size over assembly time, about 90 against 38 Mbit/s) is independent of the scene. Treat the within-25 ms, latency and delivery-gap differences as unconfirmed until a run on a matched scene. The 80,000 run was the trial build with the override. The first 40,000 attempt at 22:04:26 started three seconds after the previous quit, connected to nothing and recorded nothing. An unrelated full system profile ran a live Wi-Fi scan in the same second. Its cause was not established. The repeat at 22:08 is the control.
+
+| Run | Target, Mbit/s | Video, Mbit/s per minute | Frame assembly, ms | Delivery gaps over 25 ms | Input interval p90 / p99, ms | Within 25 ms | Latency, ms | GPU end to display, ms | Audio gaps |
+| --- | ---: | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 22:00 · 80,000 | 77.7 | 9.9, 6.6, 14.8, 15.9 | 2.05 | 252 of 12,320 (2.0%) | 20.9 to 24.0 / 25.6 to 26.5 | 98.97% | 16.94 | 5.76 | 2 |
+| 22:08 · 40,000 | 38.8 | 17.7, 13.4, 14.9, 14.7 | 6.76 | 2,485 of 12,288 (20.2%) | 25.8 to 27.8 / 28.0 to 30.1 | 96.87% | 18.47 | 6.22 | 5 |
+
+No packet loss or FEC failure in either. HUD at 80,000: Direct, Game Mode off, GPU 8 ms. At matched video rate (the last two sections of each, 14.7 to 15.9 Mbit/s) assembly was 2.80 and 3.08 ms against 6.61 and 6.51 ms, latency 17.82 and 17.54 ms against 19.07 and 18.66 ms. Latency here starts at the completed frame, so the shorter assembly comes on top of it. The encoded video rate and its peaks (21 to 29 Mbit/s samples in both) did not rise with the request, so this is a timing gain and not a sharper picture. With the 20:55 run this is the second run in the same direction. Build 15 requests 80,000 at home. 100,000 is untested. A link that cannot carry 90 Mbit/s bursts is untested.

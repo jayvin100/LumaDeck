@@ -712,7 +712,7 @@ final class PSNAccountTests: XCTestCase {
             XCTAssertEqual(trace.connected, success)
             XCTAssertEqual(trace.retirements, (preparePSN ? 1 : 0) + (direct || useRouter ? 1 : 0))
             XCTAssertEqual(trace.request?.path, direct ? .local : useRouter ? .wireGuard : usePSN ? .psn : nil)
-            XCTAssertEqual(trace.request?.kbps, direct ? 40000 : useRouter || usePSN ? 12000 : nil)
+            XCTAssertEqual(trace.request?.kbps, direct ? 80000 : useRouter || usePSN ? 12000 : nil)
             if example == .lateMismatch || example == .requestTimeout { XCTAssertEqual(trace.retry, false) }
         }
     }
@@ -772,7 +772,7 @@ final class PSNAccountTests: XCTestCase {
             XCTAssertEqual(trace.probed, example == .home ? [5] : [5, 9])
             XCTAssertEqual(trace.started?.index, example == .home ? 5 : 9)
             XCTAssertEqual(trace.request?.path, example == .home ? .local : .tunnel)
-            XCTAssertEqual(trace.request?.kbps, example == .home ? 40000 : 20000)
+            XCTAssertEqual(trace.request?.kbps, example == .home ? 80000 : 20000)
         }
     }
 

@@ -87,6 +87,20 @@ Use an authenticated WireGuard response as the first external router test. The e
 
 Keep router authentication and console identity as separate checks. A valid response enables a deliberate save. It does not authorize a wake in the checker. Leave quality, rendering, presentation policy and the direct stream request intact. The [payload experiment](BENCHMARKS.md#synthetic-main10-payloads) shows why the average bitrate alone is insufficient for tuning the away request.
 
+## Build 15 · direct display · 2026-12-14
+
+Fullscreen HDR playback through Build 14 was composited. The [cause](BENCHMARKS.md#why-fullscreen-was-composited) was the system HDR10 tone mapper that `CAEDRMetadata` requests, not the window hierarchy or the pixel format.
+
+- **Roll highlights off in the video shader.** Set no EDR metadata. `Video.metal` applies the BT.2390 curve on the largest channel, in PQ code space, to fit the display's current headroom. All three channels scale by one factor, so hue is kept. Below the knee the picture is exact. It is off when the headroom reaches the stream's peak, and until the headroom is known. The layer then goes straight to the display with sync still on. Arrival to display fell by about 2.6 ms in the lab and the 25 ms deadline was met more often.
+- **Peak.** Use the stream's content light level, then its mastering display, then 1000 cd/m². The PS5 stream declared neither on 2026-12-14. Clamp anything above the peak to the display peak while the roll-off is on.
+- **Headroom.** Read on the main thread at screen changes and once a second, because a brightness ramp does not always post a notification.
+- **A visible difference, accepted on principle and pending the owner's eyes.** When the display cannot reach the peak, the system mapper darkened the whole picture and lifted near-black. The own curve keeps diffuse white where the stream put it and compresses only highlights. At the headroom seen during play the two agree. The system mapper stays in the lab as the named reference, `LUMADECK_LAB_OUTPUT=system`.
+- **Keep display sync.** Presenting without it measured better and [tore visibly](BENCHMARKS.md#presentation-without-display-sync-rejected). Presentation timestamps cannot show a tear, so a change to how frames reach the screen needs the owner's eyes as well as numbers.
+- **No Game Mode.** The keys turned it on and the renderer's [GPU time doubled](BENCHMARKS.md#live-checks) during heavy scenes. The cause is unknown. Do not add them back without a live run on heavy content. A wired controller is the available way to shorten input polling.
+- **Hide the pointer** when video shows and after entering full screen. It returns when the mouse moves.
+- **Request 80,000 kbit/s at home.** The console honours it and paces each frame out at about 90 Mbit/s. In a [back-to-back check](BENCHMARKS.md#home-request-of-80000-against-40000-kbits) frame assembly fell from 6.8 to 2.1 ms, delivery gaps over 25 ms from 20% to 2% and latency after assembly by 1.5 ms, with no loss. The encoded video rate did not rise, so the picture is not sharper. The two runs did not show the same scenes, so only the pacing is established. A matched-scene run is still owed. The earlier run's stall was an [AWDL period](BENCHMARKS.md#link-stalls). Away routes keep 20,000 and 12,000. Reconsider if a home link shows loss.
+- **Record the stream's peak** per two-second slice, with a count of slices where it was assumed.
+
 ## Home console behind a system VPN route · 2026-12-14
 
 At home, Connect went to PSN and failed. A system VPN held a host route for the console's home address, advertised by a peer that was offline. The system sent the local search into the tunnel and nothing answered. One status query bound to Wi-Fi reached the console. The same query on the system route did not.

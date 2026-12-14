@@ -5,12 +5,17 @@ import Foundation
 struct DisplaySample {
     let visible, fullscreen, active, key, transitioning, overlay, badge, lowPower, hdr: Bool
     let headroom: Double?
+    /// The stream's HDR peak in cd/m². `assumedPeak` marks a stream that declared none.
+    var peak: Double?
+    var assumedPeak = false
 }
 
 struct DisplaySamples: Encodable {
     var ticks = 0, visible = 0, fullscreen = 0, active = 0, key = 0, transitioning = 0
     var overlay = 0, badge = 0, lowPower = 0, hdr = 0
     var minHeadroom, maxHeadroom: Double?
+    var maxPeak: Double?
+    var assumedPeak = 0
 
     mutating func add(_ sample: DisplaySample) {
         ticks += 1
@@ -27,6 +32,8 @@ struct DisplaySamples: Encodable {
             minHeadroom = min(minHeadroom ?? h, h)
             maxHeadroom = max(maxHeadroom ?? h, h)
         }
+        if let peak = sample.peak { maxPeak = max(maxPeak ?? peak, peak) }
+        if sample.assumedPeak { assumedPeak += 1 }
     }
 }
 

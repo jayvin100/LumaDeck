@@ -103,6 +103,9 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
     var onQuit: () -> Void = {}
     var onReplay: (URL) -> Void = { _ in }
     var onLogin: (String) -> Void = { _ in }
+    /// The display's EDR headroom changed. The renderer rolls highlights off to fit it.
+    var onHeadroom: (Float) -> Void = { _ in }
+    var headroom: Float { Float(window.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 0) }
 
     private let window: NSWindow
     private let surface: VideoSurface
@@ -206,7 +209,12 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         model.cancelLogin = { [weak self] in self?.onDisconnect() }
         installMenus()
         window.center()
+        NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
+
+    @objc private func screenChanged() { onHeadroom(headroom) }
+    func windowDidChangeScreen(_ notification: Notification) { onHeadroom(headroom) }
 
     func show(passive: Bool = false) {
         if passive {
@@ -222,6 +230,7 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
         model.offerSignIn = false
         model.prompt = nil
         home.isHidden = true
+        NSCursor.setHiddenUntilMouseMoves(true)
         if fullscreen { requestFullscreen(true) }
     }
 
@@ -276,7 +285,10 @@ final class Shell: NSObject, NSWindowDelegate, NSMenuItemValidation {
 
     func windowWillEnterFullScreen(_ notification: Notification) { transitioning = true }
     func windowWillExitFullScreen(_ notification: Notification) { transitioning = true }
-    func windowDidEnterFullScreen(_ notification: Notification) { transitionEnded() }
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        if videoVisible { NSCursor.setHiddenUntilMouseMoves(true) }
+        transitionEnded()
+    }
     func windowDidExitFullScreen(_ notification: Notification) { transitionEnded() }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { transitionEnded() }
     func windowDidFailToExitFullScreen(_ window: NSWindow) { transitionEnded() }

@@ -189,6 +189,34 @@ Four fresh independent reviewers received the same full brief and Git revision `
 
 In the [Build 12 baseline](BENCHMARKS.md#build-12-live-baseline), GPU work averaged 6.83 ms and the following wait averaged 11.24 ms. First compare the production fullscreen hierarchy and a sole opaque Metal surface with identical pixels, balanced order, arrival phases and real presentation callbacks. A change in delay alone cannot identify the compositor mode. Check delivered fraction, the 25 ms deadline over all inputs, replacements and spacing before advancing. Test packed PQ separately only after readback agrees within one PQ code across darks, highlights and color. Time the bit-exact Strips renderer and isolated full-width matrix work under the same gate. No display trial, packed output, renderer switch or 2× claim follows from this review.
 
+## Build 14 review · 2026-12-14 evening
+
+Four fresh independent reviewers received the same full brief and Git revision `59f39fa` at extra-high reasoning, read-only, each in its own checkout. The owner asked for lower delay, a better picture and a session that night. The brief held two session aggregates: the Build 12 baseline and the stalled 19:25 Build 14 session.
+
+| Reviewer | Main proposals | Follow-up |
+| --- | --- | --- |
+| GPT-6.3 Astra | Isolate the wireless path. Take kernel receive timestamps to separate late packets from a late reader. Game Mode. Keep one packet more in reserve on recovery trims. Verify the display path and keep the renderer. | Display path verified and fixed. Game Mode tried and rejected. Receive timestamps and the audio reserve are open. |
+| Claude Mythos 5.2 | Radio hygiene and a ping preflight. Game Mode. Read the display path from the Metal HUD. Derive the sender's pacing, then try a higher request. A 10-bit PQ drawable. | HUD read. Pacing confirmed. 80,000 kbit/s tried once. Packed PQ gave no benefit. |
+| Claude Opus 5.5 | Network settings and an AirDrop check. Game Mode. Grow the audio cushion after underruns. HDR display settings and hide the pointer. Request 80,000 kbit/s with stop conditions. | Pointer hidden. AirDrop was already off. The rest as above. |
+| Gemini 4 Neon | The 19:25 stalls are lossless radio blackouts of about 90 ms. Video socket service class. Fix the audio trim after a burst. Game Mode and throttle idle motion packets. Four stability fixes. Check direct display. Strips with matrix kernels as the bold idea. | Blackout reading supported by the later ping watch. See below for what was checked in source. |
+
+**Agreement.** All four ranked the wireless link first for the stalled session and suspected AWDL without proof. Three derived or accepted the sender pacing of about 38 Mbit/s. All four proposed Game Mode. Two warned that turning display sync off would tear.
+
+**What the measurements decided.** See [Build 15](BENCHMARKS.md#build-15--direct-display).
+
+- Display sync off measured best and tore. The two warnings were right.
+- The composited path came from the HDR metadata. No reviewer named that cause. Neon and Astra pointed at the window hierarchy, which made no difference. Mythos and Neon proposed packed PQ, which stayed composited.
+- Game Mode, proposed by all four, doubled GPU time in heavy scenes and was removed.
+- The console accepts a request above 40,000 kbit/s, as Opus and Mythos expected.
+
+**Checked in source, not yet changed.**
+
+- `takionsendbuffer.c` sets `should_stop` and signals without the mutex, so the sender thread can miss the wakeup and the join can hang. Real, narrow, in the pinned library.
+- `videoreceiver.c` computes the lost count from 16-bit indices in a 32-bit subtraction. It can go negative at the wrap. Affects a counter only.
+- `Audio.c` trims to one packet beyond the pull after a burst even while recovering. Three reviewers proposed a larger reserve there. Needs the offline audio suite before any change.
+- Motion sensors are switched on for the controller and the feedback sender has no minimum interval, so a resting controller may send continuously. Rate not measured.
+- Not checked: the texture cache flush, rumble deduplication, the reorder queue size and the receive path allocations.
+
 ## PSN review
 
 2026-12-14. Four fresh reviewers at extra-high reasoning received the same full brief, frozen LumaDeck tree `302e805d` based on `30f6580`, PS5 Remote `da5495ea` and upstream `f30da0aa`. This review supersedes the earlier identification of the working client as Sony RemotePlay. The [PS5 Remote comparison](Experiments/PSN/README.md) records the trace and source locations. The additional tests and library changes came after review.

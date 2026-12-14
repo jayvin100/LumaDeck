@@ -127,6 +127,8 @@ final class Renderer: @unchecked Sendable {
     private var mailbox = RenderMailbox()
     private var busy = false
     private var quality: Quality = .playback
+    private var headroom: Float = 0
+    private var content: (nits: Float, declared: Bool)?
 
     // Only the serial worker encodes or changes model state.
     private let worker = DispatchQueue(label: "LumaDeck.Video", qos: .userInteractive)
@@ -168,6 +170,11 @@ final class Renderer: @unchecked Sendable {
         layer.displaySyncEnabled = true
         layer.allowsNextDrawableTimeout = true
     }
+
+    /// The display's current EDR headroom, read on the main thread.
+    func setHeadroom(_ value: Float) { lock.withLock { headroom = value } }
+    /// The current stream's HDR peak in cd/m², and whether the stream declared it. Nil for SDR.
+    var contentPeak: (nits: Float, declared: Bool)? { lock.withLock { content } }
 
     func reset(generation: UInt64) {
         let retired = lock.withLock { mailbox.reset(generation: generation) }
@@ -288,6 +295,8 @@ final class Renderer: @unchecked Sendable {
                 model?.invalidate()
                 try DispatchQueue.main.sync { try color.output.apply(to: self.layer) }
                 output = color.output
+                let peak = color.output.hdr ? (color.output.peak * 100, color.output.declaredPeak != nil) : nil
+                lock.withLock { content = peak }
             }
             let planes = try VideoPlanes(frame.buffer, color: color, cache: cache)
             guard let reconstruction = commands.makeCommandBuffer() else {
@@ -381,7 +390,14 @@ final class Renderer: @unchecked Sendable {
             #else
             let y = try scale()
             #endif
-            try compositor.encode(luma: y, chroma: planes.chroma, uniforms: color.uniforms,
+            var uniforms = color.uniforms
+            if color.output.hdr {
+                uniforms.tone = ToneMap.uniform(peak: color.output.peak, headroom: lock.withLock { headroom })
+            }
+            #if LUMADECK_LAB
+            if ColorOutput.labSystemToneMap { uniforms.tone = SIMD4(repeating: 0) }
+            #endif
+            try compositor.encode(luma: y, chroma: planes.chroma, uniforms: uniforms,
                                   into: drawable.texture, command: command)
             guard current() else { event(.cancelled); return }
 

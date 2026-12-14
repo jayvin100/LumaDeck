@@ -141,6 +141,8 @@ final class Application: NSObject, NSApplicationDelegate {
             failed("Metal setup failed. \(error.localizedDescription)")
             return
         }
+        shell.onHeadroom = { [weak self] in self?.renderer?.setHeadroom($0) }
+        renderer?.setHeadroom(shell.headroom)
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -774,8 +776,13 @@ final class Application: NSObject, NSApplicationDelegate {
     }
 
     private func tick() {
+        renderer?.setHeadroom(shell.headroom) // screen notifications can miss a brightness ramp
         if recorder.active {
-            let display = shell.displaySample
+            var display = shell.displaySample
+            if let content = renderer?.contentPeak {
+                display.peak = Double(content.nits)
+                display.assumedPeak = !content.declared
+            }
             recorder.tick(attempt: attempt, visible: display.visible, display: display)
         }
         if !offline && !validation { shell.recordingStatus(recorder.menuTitle) }
@@ -841,7 +848,11 @@ final class Application: NSObject, NSApplicationDelegate {
             return path + "\nVideo \(rate) Mb/s · lost \(video.lost) · recovered \(video.recovered)" +
                    "\nAudio \(audio.status) · queued \(audio.queuedFrames) · gaps \(audio.underruns) · dropped frames \(audio.droppedFrames)"
         } ?? ""
-        shell.diagnostics(telemetry.snapshot() + extras)
+        let light = renderer?.contentPeak.map {
+            String(format: "\nHDR peak %.0f cd/m² (%@) · display headroom %.1f×", $0.nits,
+                   $0.declared ? "declared" : "assumed", shell.headroom)
+        } ?? ""
+        shell.diagnostics(telemetry.snapshot() + extras + light)
     }
 
     private func openReplay(_ url: URL) {

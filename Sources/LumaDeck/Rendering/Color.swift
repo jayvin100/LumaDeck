@@ -13,6 +13,24 @@ struct ColorUniforms {
     var range: SIMD4<Float>       // Y scale, Y bias, C scale, C bias
     var matrix: SIMD4<Float>      // Rcr, Gcb, Gcr, Bcb
     var sampling: SIMD4<Float>    // chroma UV phase, transfer, reserved
+    var tone = SIMD4<Float>(repeating: 0) // PQ code of the content peak, knee, display peak. Zero is off.
+}
+
+/// BT.2390 roll-off parameters for Video.metal. EDR 1.0 is 100 cd/m².
+enum ToneMap {
+    /// ST 2084 inverse EOTF.
+    static func code(_ edr: Float) -> Float {
+        let y = pow(max(edr, 0) / 100, 2610.0 / 16384)
+        return pow((3424.0 / 4096 + 2413.0 / 128 * y) / (1 + 2392.0 / 128 * y), 2523.0 / 32)
+    }
+
+    /// Zero leaves the picture untouched: the display reaches the content
+    /// peak, or its headroom is not known yet.
+    static func uniform(peak: Float, headroom: Float) -> SIMD4<Float> {
+        guard headroom >= 1, peak > headroom else { return SIMD4(repeating: 0) }
+        let top = code(peak), target = code(headroom) / top
+        return SIMD4(top, max(0, 1.5 * target - 0.5), target, 0)
+    }
 }
 
 struct ColorOutput: Equatable {
@@ -21,14 +39,43 @@ struct ColorOutput: Equatable {
     let displayInfo: Data?
     let contentInfo: Data?
 
+    #if LUMADECK_LAB
+    /// Lab reference. Hands highlights to the system tone mapper, as builds
+    /// through 14 did. That path is composited.
+    nonisolated(unsafe) static var labSystemToneMap = false
+    #endif
+
+    /// The stream's own peak in cd/m²: the content light level, else the
+    /// mastering display. Nil when it declares neither.
+    var declaredPeak: Float? {
+        func word(_ data: Data?, _ offset: Int, _ length: Int) -> UInt32 {
+            guard let data, data.count >= offset + length else { return 0 }
+            return data.dropFirst(offset).prefix(length).reduce(0) { $0 << 8 | UInt32($1) }
+        }
+        let light = Float(word(contentInfo, 0, 2))
+        let mastering = Float(word(displayInfo, 16, 4)) / 10000
+        return (1...10000).contains(light) ? light : (1...10000).contains(mastering) ? mastering : nil
+    }
+
+    /// Content peak in EDR units. An undeclared stream is treated as 1000 cd/m².
+    var peak: Float { (declaredPeak ?? 1000) / 100 }
+
     func apply(to layer: CAMetalLayer) throws {
         guard let space = CGColorSpace(name: primaries as CFString) else {
             throw RenderError("Could not create the video color space.")
         }
         layer.colorspace = space
         layer.wantsExtendedDynamicRangeContent = hdr
-        layer.edrMetadata = hdr ? .hdr10(displayInfo: displayInfo, contentInfo: contentInfo,
-                                         opticalOutputScale: 100) : nil
+        #if LUMADECK_LAB
+        if Self.labSystemToneMap {
+            layer.edrMetadata = hdr ? .hdr10(displayInfo: displayInfo, contentInfo: contentInfo,
+                                             opticalOutputScale: 100) : nil
+            return
+        }
+        #endif
+        // System tone mapping needs the compositor. Video.metal rolls the
+        // highlights off instead, so the layer can go straight to the display.
+        layer.edrMetadata = nil
     }
 }
 

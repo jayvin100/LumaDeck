@@ -22,6 +22,12 @@ LUMADECK_BENCHMARK=1 Experiments/Presentation/schedule.sh burst split-target 14
 
 `schedule.sh [profile] [candidate] [delay-ms] [quality]` defaults to `jitter target 12 Playback`. It prints fixture hashes and takes one idle preflight for eight serial launches under the same lock, about 100 seconds of screen use. Against immediate arrival A, the order is ABBA for mixed and BAAB for motion, interleaved by clip. Each short cell has 1,200 due pictures. For the longer clocks, allow over five minutes and count 4,320 due pictures per cell. A failed preflight stops the series. For fresh gates per run on mixed input use `LUMADECK_BENCHMARK=1 Experiments/Presentation/run.sh bench Playback target jitter 12`. The older `run.sh compare` (arrival, link, dense arrival and reverse) and `paired.sh` (immediate playback vs dense on both inputs) remain available.
 
+## Output and display path
+
+`LUMADECK_LAB_OUTPUT=own` is the default and matches playback: no EDR metadata and the shader's highlight roll-off. `system` is the named reference from builds through 14, which hands highlights to the system HDR10 tone mapper and is composited. Each result records `systemToneMap` and the last `headroom`. To read the display path, add `MTL_HUD_ENABLED=1` to a fullscreen run and look at the HUD's Direct or Composited line. There is no API for it.
+
+The `unsynced` and `unsynced-duo` schedules turn display sync off. They measured well and [tore visibly](../../BENCHMARKS.md#presentation-without-display-sync-rejected). Presentation timestamps cannot show a tear, so no timing result from them can promote them.
+
 ## Window and process activity
 
 The default `LUMADECK_LAB_SURFACE=borderless` uses a passive accessory window and latency-critical activity. `fullscreen` runs the regular foreground app policy, the production Shell, its actual video surface and the playback activity settings. It waits for active, visible native fullscreen before decoding and leaves the Space before the next visit. The optional handoff test holds one acquired target for 40 ms during verification, then requires a newer displayed frame without a second wait. Timed trials reject this injection. It requires 3024 pixels of width with room for 1701 active rows. The backing height can vary around the camera area. Compare the reported extents. The executable still uses synthetic input and lab accounting. It has no session, sound, controller or automatic archive.

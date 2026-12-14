@@ -8,7 +8,7 @@ profile="${4:-steady}"
 delay="${5:-12}"
 test "$#" -le 5
 case "$quality" in Direct|Spatial|Advanced|Playback|Packed|Directional|Hybrid) ;; *) exit 2;; esac
-case "$schedule" in arrival|link|target|split|split-target|fresh|minimum|duo|split-duo|split-duo-target|hint|hint120) ;; *) exit 2;; esac
+case "$schedule" in arrival|link|target|split|split-target|fresh|minimum|duo|split-duo|split-duo-target|hint|hint120|unsynced|unsynced-duo) ;; *) exit 2;; esac
 case "$profile" in steady|jitter|burst|paired|staggered|steady60|steady5994|jitter60|jitter5994) ;; *) exit 2;; esac
 case "$delay" in [1-9]|[12][0-9]|3[0-3]|13.5) ;; *) exit 2;; esac
 case "$mode" in
@@ -25,7 +25,8 @@ if [[ "$mode" != test ]]; then
     cp -R "$src/Resources/Neural" "$src/Resources/Video.metal" "$dst/"
 fi
 xcrun swiftc -O -D LUMADECK_LAB -swift-version 5 -target arm64-apple-macosx27.2 \
-    "$src/Contracts.swift" "$src/App/Shell.swift" "$src/Metrics/Timing.swift" "$src"/Video/*.swift \
+    "$src/Contracts.swift" "$src/App/Shell.swift" "$src/Metrics/Timing.swift" "$src/PSN/Authorization.swift" \
+    "$src"/Video/*.swift \
     "$src"/Rendering/*.swift Experiments/Presentation/*.swift \
     Experiments/Challengers/Engine.swift Experiments/{Packed/Packed,Directional/Directional,Hybrid/Hybrid}.swift -o "$dst/present"
 case "$mode" in

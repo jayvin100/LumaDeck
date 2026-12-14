@@ -657,7 +657,7 @@ void ld_psn_cancel(LDSession *s) {
 
 LDSession *ld_start(const char *host, const uint8_t *reg16, const uint8_t *key16, LDRoute route, uint32_t kbps, LDCallbacks callbacks) {
     if (!ld_valid_host(host) || !registration_value(reg16, NULL) || !key16 ||
-        !callbacks.event || !callbacks.video || kbps < 8000 || kbps > 40000 ||
+        !callbacks.event || !callbacks.video || kbps < 8000 || kbps > 80000 ||
         !still_routed(host, route) || !ready()) return NULL;
     ChiakiConnectInfo info = playback_profile(kbps);
     info.host = host;

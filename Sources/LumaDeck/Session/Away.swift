@@ -9,6 +9,9 @@ struct StreamRequest: Equatable, Encodable, Sendable {
     enum Path: String, Encodable, Sendable { case local, tunnel, wireGuard, psn }
     let path: Path
     let kbps: UInt32
+    // The console paces each frame out at about the requested rate, so a higher
+    // home request shortens frame assembly. The encoded video rate does not rise.
+    static let home: UInt32 = 80_000
 
     init(route: LDRoute, metered: Bool, retryLimit: UInt32) {
         self.init(path: route.away != 0 ? .wireGuard : route.tunnel ? .tunnel : .local,
@@ -17,7 +20,7 @@ struct StreamRequest: Equatable, Encodable, Sendable {
 
     init(path: Path, metered: Bool, retryLimit: UInt32) {
         self.path = path
-        kbps = path == .local ? 40_000 : min(metered ? 12_000 : 20_000, max(8_000, retryLimit))
+        kbps = path == .local ? Self.home : min(metered ? 12_000 : 20_000, max(8_000, retryLimit))
     }
 
     var label: String {
