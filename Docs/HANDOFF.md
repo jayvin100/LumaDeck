@@ -6,11 +6,11 @@ Branch `main`. **Build 15 is committed, pushed and installed** in `~/Application
 
 **Open in Build 15.**
 
-- **Home requests 80,000 kbit/s** after a [back-to-back check](BENCHMARKS.md#home-request-of-80000-against-40000-kbits). The trial override is removed. The two runs did not show matched scenes, so a matched-scene run is still owed. The final tree passed 158 XCTest cases, `Experiments/PSN/check.sh`, the summary test, packaging and the packaged smoke replay (118 of 120 presented), and is installed.
+- **Home requests 80,000 kbit/s** after a [back-to-back check](BENCHMARKS.md#home-request-of-80000-against-40000-kbits). The trial override is removed. A matched calm scene confirmed a gain of about 2 ms and no loss. A matched busy scene is unmeasured. The final tree passed 158 XCTest cases, `Experiments/PSN/check.sh`, the summary test, packaging and the packaged smoke replay (118 of 120 presented), and is installed.
 - **Link stalls are AWDL periods**, not the app. A widget-sync session from the owner's phone switches AWDL on for 32 s about every four minutes, and `rapportd` does it for a minute now and then. The [evidence and the two untested remedies](BENCHMARKS.md#link-stalls) are recorded. Read AWDL periods with `/usr/bin/log show` (plain `log` is a zsh builtin) and print times and service names only. Never run `system_profiler` Wi-Fi queries or scans during a session.
 - **Brightness ramps add a frame of delay.** Each 5-second automatic brightness ramp showed pictures 15 ms later for 4 to 8 seconds in the [owner's session](BENCHMARKS.md#owners-session--2059-to-2129). Turning automatic brightness off is untested.
 - The owner watched the television during every live run, so nobody has judged the Build 15 picture, sound or feel on the laptop yet.
-- Since the restart at 21:35 no widget-sync session had switched AWDL on by 22:12. The owner may have changed a setting near 21:17. Not confirmed.
+- The widget sync paused from 21:35 to 22:36 across a restart and then returned every three to four minutes. Nothing the owner or the restart did is confirmed to stop it. At about 22:54 the owner turned off **Use iPhone widgets** and automatic brightness on the Mac. Neither effect is measured yet.
 
 **Build 14 began as a separate local candidate and is now installed with PSN sign-in.** The [four-reviewer Council](COUNCIL.md#build-13-review--2026-12-14) reviewed Build 13 at `c8d2355`. The signed candidate in `.build/away-preview` restores local retries, authenticates each router candidate before discovery, handles a full datagram queue and includes a [standalone router check](TESTING.md#router-only-check). See [offline verification and limits](BENCHMARKS.md#build-14-offline-checks). The installed app, pairing and Dock were left in place.
 

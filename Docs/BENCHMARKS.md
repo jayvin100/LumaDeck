@@ -924,7 +924,7 @@ All 20 late replies with AWDL off fall in one 10-second window at 21:03:20. That
 
 Game Mode stops the first trigger: with it on from 20:40:33 to 20:42:51 `replicatord` logged that Game Mode "prevents handshaking" and no AWDL period began. It was rejected for the GPU slowdown above. The app sends nothing on AWDL. AirDrop was already off. A sparse ping without a stream delayed 10 to 12% of replies beyond 50 ms, and a video service class gave no consistent change across four runs. The driver did report an "Infra Realtime" peer during the minutes with service-class pings and never during play. Whether that flag changes the AWDL schedule is untested. [Others report the same pattern on this hardware and OS](https://developer.apple.com/forums/thread/847171).
 
-Not yet tested: whether turning off iPhone widgets on the Mac stops the sync sessions, and whether a 5 GHz link on channel 149 makes the AWDL slots harmless.
+The sync sessions stopped from 21:35 to 22:36, across a restart of the Mac, and then returned every three to four minutes. What pauses them is unknown. Not yet tested: whether turning off iPhone widgets on the Mac stops the sync sessions, and whether a 5 GHz link on channel 149 makes the AWDL slots harmless.
 
 ### Owner's session · 20:59 to 21:29
 
@@ -951,3 +951,19 @@ Back-to-back live runs after a restart of the Mac, same game, the owner playing 
 | 22:08 · 40,000 | 38.8 | 17.7, 13.4, 14.9, 14.7 | 6.76 | 2,485 of 12,288 (20.2%) | 25.8 to 27.8 / 28.0 to 30.1 | 96.87% | 18.47 | 6.22 | 5 |
 
 No packet loss or FEC failure in either. HUD at 80,000: Direct, Game Mode off, GPU 8 ms. At matched video rate (the last two sections of each, 14.7 to 15.9 Mbit/s) assembly was 2.80 and 3.08 ms against 6.61 and 6.51 ms, latency 17.82 and 17.54 ms against 19.07 and 18.66 ms. Latency here starts at the completed frame, so the shorter assembly comes on top of it. The encoded video rate and its peaks (21 to 29 Mbit/s samples in both) did not rise with the request, so this is a timing gain and not a sharper picture. With the 20:55 run this is the second run in the same direction. Build 15 requests 80,000 at home. 100,000 is untested. A link that cannot carry 90 Mbit/s bursts is untested.
+
+**Matched scene · 22:36 to 22:48.** The owner parked at one spot and left the controller alone. Four runs of 130 s in the order 80,000, 40,000, 40,000, 80,000 from a trial copy with a temporary override, which was then removed. Video rate 5.2 to 6.9 Mbit/s in every section. The widget sync had returned, so each run has one section with an AWDL period. Receiver figures below use the sections after the first with no AWDL (135 s at 80,000, 59 s at 40,000). Presentation figures use every two-second slice outside AWDL and the first 12 s (197 s and 172 s).
+
+| | 80,000 | 40,000 |
+| --- | ---: | ---: |
+| Pacing, Mbit/s | 100 to 118 | 39 to 40 |
+| Frame assembly, ms | 0.85 | 2.66 |
+| Delivery gaps over 25 ms | 19 of 8,080 (0.24%) | 28 of 3,539 (0.79%) |
+| Input interval p90 / p95 / p99, ms | 19.9 / 20.5 / 21.6 | 22.4 / 23.3 / 24.8 |
+| Arrival to presentation, mean ms | 16.63 | 16.92 |
+| Arrival to presentation p50, ms per section | 17.2 to 17.9 | 17.2 to 17.6 |
+| GPU end to display, ms | 6.56 | 7.27 |
+| GPU, mean ms per section | 6.4 to 6.8 | 6.3 to 6.6 |
+| Within 25 ms of arrival | 98.98% of 13,195 | 99.92% of 12,074 |
+
+No loss or FEC failure. The scene-independent gain holds: a frame completes 1.8 ms sooner and arrives more evenly, and the time from arrival to the screen is the same, so pictures reach the screen about 2 ms sooner on a calm scene. Larger frames gain more, in proportion to their size. The large differences in the earlier unmatched pair (within 25 ms, delivery gaps) were mostly the scene. The lower within-25 ms share at 80,000 comes from two bursts of 3 to 6 seconds (at about 22:38:15 and 22:46:55) with no AWDL period, scan or brightness ramp in the log. Their cause is unknown and two bursts cannot be attributed to the rate. A matched busy scene has not been measured.
