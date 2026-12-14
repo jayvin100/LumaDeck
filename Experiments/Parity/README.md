@@ -25,7 +25,7 @@ In a separate ignored lab directory with local links to the project’s `Scripts
 
 ## Limits
 
-This is an offline reconstruction of the HQ rendering settings. It excludes the old application’s Qt integration, live configuration, swapchain, OS tone mapping, panel response and timing. One synthetic scene cannot establish general perceptual quality. See [the results](../../BENCHMARKS.md#paired-hdr-rendering).
+This is an offline reconstruction of the HQ rendering settings. It excludes the old application’s Qt integration, live configuration, swapchain, OS tone mapping, panel response and timing. One synthetic scene cannot establish general perceptual quality. See [the results](../../Docs/BENCHMARKS.md#paired-hdr-rendering).
 
 ## Isolated render cost
 

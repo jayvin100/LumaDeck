@@ -17,4 +17,4 @@ for arm in offscreen composition/chroma composition/luma composition/both compos
 done
 ```
 
-The high-resolution reference is synthetic. The comparison includes encoder loss, decoding, neural reconstruction and final color. Temporal residuals use consecutive frames in each shot. They cannot establish subjective smoothness or blind preference. See [results](../../BENCHMARKS.md#build-11--offline-comparisons).
+The high-resolution reference is synthetic. The comparison includes encoder loss, decoding, neural reconstruction and final color. Temporal residuals use consecutive frames in each shot. They cannot establish subjective smoothness or blind preference. See [results](../../Docs/BENCHMARKS.md#build-11--offline-comparisons).

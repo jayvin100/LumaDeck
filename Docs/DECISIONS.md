@@ -8,7 +8,7 @@ Two independent architecture assessments favored this design. No Rust compiler w
 
 ## 2. Separate identity and minimal upstream footprint
 
-Use the standalone LumaDeck repository, `app.lumadeck.local`, the user Applications directory and a new Keychain item. Link Device pairing is available. A later owner-authorized live test added an explicit compatibility path for an existing local registration. Normal launch uses only LumaDeck's Keychain item. Local Git archive export plus an isolated CMake tree preserves the original checkout and avoids its generated package data. Source pins, license texts and the cancellation and audio recovery changes in the build copy are recorded in [the notices](THIRD_PARTY_NOTICES.md). Qt, FFmpeg decoding, libplacebo, Vulkan and MoltenVK are absent from this application. FFmpeg remains an offline fixture tool.
+Use the standalone LumaDeck repository, `app.lumadeck.local`, the user Applications directory and a new Keychain item. Link Device pairing is available. A later owner-authorized live test added an explicit compatibility path for an existing local registration. Normal launch uses only LumaDeck's Keychain item. Local Git archive export plus an isolated CMake tree preserves the original checkout and avoids its generated package data. Source pins, license texts and the cancellation and audio recovery changes in the build copy are recorded in [the notices](../THIRD_PARTY_NOTICES.md). Qt, FFmpeg decoding, libplacebo, Vulkan and MoltenVK are absent from this application. FFmpeg remains an offline fixture tool.
 
 ## 3. Control-plane correctness before optimization
 
@@ -22,7 +22,7 @@ Use runtime Metal source compilation because the optional command-line Metal com
 
 ## 5. Keep experimental features isolated until they earn adoption
 
-Whole-frame comparisons, Core ML inference, Winograd convolutions and MetalFX have standalone implementations. The production candidate compares only inputs to the luma model and still composites every image. Its dependency radius and exactness checks are documented in [the neural lab](Experiments/Neural/README.md). Queueing costs and color integrity must be compared in a full pipeline. No adaptive decision can treat a thermal pressure category as a temperature or a device preference as proof of execution. See [experiments](EXPERIMENTS.md).
+Whole-frame comparisons, Core ML inference, Winograd convolutions and MetalFX have standalone implementations. The production candidate compares only inputs to the luma model and still composites every image. Its dependency radius and exactness checks are documented in [the neural lab](../Experiments/Neural/README.md). Queueing costs and color integrity must be compared in a full pipeline. No adaptive decision can treat a thermal pressure category as a temperature or a device preference as proof of execution. See [experiments](EXPERIMENTS.md).
 
 ## 6. Recover from packet bursts before changing clocks
 
@@ -32,7 +32,7 @@ The owner also saw uneven video. Separate compressed arrival, decoded callback, 
 
 ## 7. Recover sound within the current packet and measure remaining gaps
 
-Build 6 could hand Opus an empty unit while the same packet contained a usable copy. [The pinned receiver change](Scripts/audio-recovery.patch) visits earlier copies in sequence and defers concealment when the missing unit could still be ahead in that packet. It adds no wait for a later packet. Keep haptics in their original order. The output callback smooths interruptions in place without increasing prefill. Count concealment, absent decoder output and output clock jumps separately. Check for overlapping video and audio gaps before attributing a problem to one stage.
+Build 6 could hand Opus an empty unit while the same packet contained a usable copy. [The pinned receiver change](../Scripts/audio-recovery.patch) visits earlier copies in sequence and defers concealment when the missing unit could still be ahead in that packet. It adds no wait for a later packet. Keep haptics in their original order. The output callback smooths interruptions in place without increasing prefill. Count concealment, absent decoder output and output clock jumps separately. Check for overlapping video and audio gaps before attributing a problem to one stage.
 
 The owner ran several consecutive trials. Keep the latest five live reports together under one atomic replacement, with a separate file for replays. Preserve existing top-level fields for the newest result. The test report retains aggregate counts only.
 
@@ -50,7 +50,7 @@ Earlier ad hoc signatures changed with the executable. The owner reported repeat
 
 ## Build 11 · shared receive path and renderer
 
-Use one receive-buffer request local to the UDP socket. Leave the advertised protocol window, requested bitrate and congestion cap alone. The [linked counter](Scripts/transport-feedback.patch) applies a 16-bit source clock and counts distinct datagram starts under the report lock. Do not infer missing datagrams when widths or spacing disagree. This leaves some loss uncertain during grouping changes. Re-evaluate the estimate on actual traffic before changing source quality.
+Use one receive-buffer request local to the UDP socket. Leave the advertised protocol window, requested bitrate and congestion cap alone. The [linked counter](../Scripts/transport-feedback.patch) applies a 16-bit source clock and counts distinct datagram starts under the report lock. Do not infer missing datagrams when widths or spacing disagree. This leaves some loss uncertain during grouping changes. Re-evaluate the estimate on actual traffic before changing source quality.
 
 Bind input callbacks to one session on a dedicated serial queue. Retire the attachment and submit neutral before stopping the session. Promote only the pinned transport receive and feedback pthreads. Keep the Opus and video path ordered. The new per-section counters measure how much of each audio gap video processing could explain. A long callback can include time the system suspended the thread.
 
@@ -76,7 +76,7 @@ A private router endpoint prevents successful direct inbound play. Fail early, i
 
 ## Build 14 · reachability before console access
 
-**After the Council.** The owner uses PS5 Remote, a separate macOS app built with chiaki-ng. Local build evidence supersedes the initial assumption that this was Sony's app. Prioritize PS5 Remote's PSN connection design and keep the LumaDeck player. The [source comparison and offline test](Experiments/PSN/README.md) identify the boundary at libchiaki's session callbacks. The Qt GUI handles login and renewal with a third-party application secret. Do not port that credential, read another application's saved login or treat a public-client login flow as supported without evidence. Keep the following router work as a fallback.
+**After the Council.** The owner uses PS5 Remote, a separate macOS app built with chiaki-ng. Local build evidence supersedes the initial assumption that this was Sony's app. Prioritize PS5 Remote's PSN connection design and keep the LumaDeck player. The [source comparison and offline test](../Experiments/PSN/README.md) identify the boundary at libchiaki's session callbacks. The Qt GUI handles login and renewal with a third-party application secret. Do not port that credential, read another application's saved login or treat a public-client login flow as supported without evidence. Keep the following router work as a fallback.
 
 Use an authenticated WireGuard response as the first external router test. The exported IPv4 address is in [carrier-shared space](https://www.rfc-editor.org/rfc/rfc6598.html). DNS and keepalives cannot create a publicly reachable address there. The existing home network has no confirmed general-purpose gateway beyond the consumer router. Keep the current service and equipment.
 
@@ -130,10 +130,10 @@ The paragraphs below record the earlier design. The rule that sign-in stay hidde
 
 ### Earlier conditional design
 
-Build the native sign-in, renewal and [connection path](Experiments/PSN/README.md) independently of live service access. The owner's successful PS5 Remote session is strong evidence for pursuing the shared transport. Router configuration plays no part in PSN sign-in. The source includes a system browser callback and a candidate public-client exchange with PKCE. [OAuth ties a code to its client and redirect](https://www.rfc-editor.org/rfc/rfc6749.html#section-4.1.2). A general [native OAuth flow](https://www.rfc-editor.org/rfc/rfc8252.html) is insufficient evidence that PlayStation offers this contract for Remote Play. [PlayStation's authorized apps page](https://www.playstation.com/en-us/support/account/manage-authorized-apps/) describes user consent and unlinking. It does not issue an application registration.
+Build the native sign-in, renewal and [connection path](../Experiments/PSN/README.md) independently of live service access. The owner's successful PS5 Remote session is strong evidence for pursuing the shared transport. Router configuration plays no part in PSN sign-in. The source includes a system browser callback and a candidate public-client exchange with PKCE. [OAuth ties a code to its client and redirect](https://www.rfc-editor.org/rfc/rfc6749.html#section-4.1.2). A general [native OAuth flow](https://www.rfc-editor.org/rfc/rfc8252.html) is insufficient evidence that PlayStation offers this contract for Remote Play. [PlayStation's authorized apps page](https://www.playstation.com/en-us/support/account/manage-authorized-apps/) describes user consent and unlinking. It does not issue an application registration.
 
 Ship no client values, generic callback receiver, login import or dependency on another player's session. Store any grant in its own non-synchronizing Keychain item. Bind it to the selected account, console and existing pairing. Recheck locally just before a wake-capable request. End the attempt on any later failure. A verified wrong console disables just that selection. A transient failure leaves the selection intact. Keep the installed client, pairing and the working PS5 Remote installation untouched.
 
-**Standalone playback.** The owner intends to retire PS5 Remote. Keep the browser return, sign-in record, local route, PSN control and native player inside LumaDeck. Opening another player does not meet this goal. The separate [PS5 Remote Setup flow](Experiments/PSN/README.md#connection-sequence) demonstrates that account sign-in and PSN traversal work in that client. LumaDeck now follows the same sign-in flow.
+**Standalone playback.** The owner intends to retire PS5 Remote. Keep the browser return, sign-in record, local route, PSN control and native player inside LumaDeck. Opening another player does not meet this goal. The separate [PS5 Remote Setup flow](../Experiments/PSN/README.md#connection-sequence) demonstrates that account sign-in and PSN traversal work in that client. LumaDeck now follows the same sign-in flow.
 
 Use a passive sign-in invitation on an eligible off-link miss after the local search and optional router fallback. Keep settings linking free of console requests. Let a user who selects **Link and Connect** explicitly authorize one fresh local-first attempt. Preserve the full local search on a possible home LAN, and retain wake-disabled recovery during a temporary service outage before a console request. Stop without another request once a wake may have been sent.

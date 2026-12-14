@@ -20,7 +20,7 @@ Errors against the high-resolution images include downsampling, chroma loss, qua
 
 ## Reproduce the away bitrate comparison
 
-Use a new isolated export. Each pass replaces the previous reference pair. Run the untimed scorer immediately after each encode. Compare aggregates only after confirming the RGB digest is the same at all three rates. See [results](../../BENCHMARKS.md#hdr-at-away-request-rates).
+Use a new isolated export. Each pass replaces the previous reference pair. Run the untimed scorer immediately after each encode. Compare aggregates only after confirming the RGB digest is the same at all three rates. See [results](../../Docs/BENCHMARKS.md#hdr-at-away-request-rates).
 
 ```sh
 set -eu

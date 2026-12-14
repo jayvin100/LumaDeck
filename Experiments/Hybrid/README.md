@@ -1,6 +1,6 @@
 # Motion-aware hybrid luma experiment
 
-This standalone renderer tests the [Opus proposal](../../COUNCIL.md). Run from
+This standalone renderer tests the [Opus proposal](../../Docs/COUNCIL.md). Run from
 the repository root. The application and its resources are unchanged.
 
 ```sh

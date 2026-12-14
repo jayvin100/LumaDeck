@@ -47,7 +47,7 @@ clip](../Reference/README.md) is available, include it in the loop and run
 `.build/cooperative/measure Advanced .build/reference.hevc truth`.
 
 For timing, keep competing work stopped and follow the [idle
-protocol](../../BENCHMARKS.md). Each bundle uses the lab name `Advanced` for
+protocol](../../Docs/BENCHMARKS.md). Each bundle uses the lab name `Advanced` for
 dense reconstruction. Distinguish the two arms by the directory in the
 trial label. Each visit warms up on 120 pictures and measures 360. Keep raw
 samples by clip and arm and inspect each visit before pooling. Include GPU

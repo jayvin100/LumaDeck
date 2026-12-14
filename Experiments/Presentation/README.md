@@ -26,7 +26,7 @@ LUMADECK_BENCHMARK=1 Experiments/Presentation/schedule.sh burst split-target 14
 
 `LUMADECK_LAB_OUTPUT=own` is the default and matches playback: no EDR metadata and the shader's highlight roll-off. `system` is the named reference from builds through 14, which hands highlights to the system HDR10 tone mapper and is composited. Each result records `systemToneMap` and the last `headroom`. To read the display path, add `MTL_HUD_ENABLED=1` to a fullscreen run and look at the HUD's Direct or Composited line. There is no API for it.
 
-The `unsynced` and `unsynced-duo` schedules turn display sync off. They measured well and [tore visibly](../../BENCHMARKS.md#presentation-without-display-sync-rejected). Presentation timestamps cannot show a tear, so no timing result from them can promote them.
+The `unsynced` and `unsynced-duo` schedules turn display sync off. They measured well and [tore visibly](../../Docs/BENCHMARKS.md#presentation-without-display-sync-rejected). Presentation timestamps cannot show a tear, so no timing result from them can promote them.
 
 ## Window and process activity
 

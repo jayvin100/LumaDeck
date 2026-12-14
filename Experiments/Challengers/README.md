@@ -1,6 +1,6 @@
 # Compare three new reconstruction methods
 
-The lab builds separately from the single playback renderer. Run from the project root after preparing the dependencies in [Testing](../../TESTING.md). The first preparation installs the [pinned learning packages](../Tutor/requirements.txt) into a disposable local environment and trains from synthetic images. Prepare once, retain the artifacts and hashes, and stop competing work before timing.
+The lab builds separately from the single playback renderer. Run from the project root after preparing the dependencies in [Testing](../../Docs/TESTING.md). The first preparation installs the [pinned learning packages](../Tutor/requirements.txt) into a disposable local environment and trains from synthetic images. Prepare once, retain the artifacts and hashes, and stop competing work before timing.
 
 ```sh
 Experiments/Challengers/run.sh prepare
