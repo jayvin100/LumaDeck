@@ -29,7 +29,7 @@ func TestRouterImport(t *testing.T) {
 	a, _ := keys()
 	_, b := keys()
 	s := fmt.Sprintf("[Interface]\r\nPrivateKey = %s\r\nAddress = 10.34.56.4/32\r\nDNS = 10.34.56.1\r\n\r\n[Peer]\r\nPublicKey=%s\r\nAllowedIPs = 0.0.0.0/0, ::/0\r\nEndpoint = home.example.org:12345\r\nPersistentKeepalive = 25\r\n", base64.StdEncoding.EncodeToString(a[:]), base64.StdEncoding.EncodeToString(b[:]))
-	dest := netip.MustParseAddr("192.168.80.109")
+	dest := netip.MustParseAddr("192.168.1.50")
 	c, ok := parse([]byte(s), dest)
 	if !ok || c.console != dest || c.private != a || c.peer != b {
 		t.Fatal("valid router export rejected")
@@ -91,7 +91,7 @@ func encryptedSockets(t *testing.T, live, silent string, family int) {
 	b, bpub := keys()
 	shared, _ := keys()
 	mac := netip.MustParseAddr("10.34.56.4")
-	console := netip.MustParseAddr("192.168.80.109")
+	console := netip.MustParseAddr("192.168.1.50")
 	loop := netip.MustParseAddr(live)
 	// Give the peer an ephemeral port. It learns the other end on handshake.
 	server := connect(config{private: b, peer: apub, shared: shared, local: console, console: mac, mtu: 1380}, netip.AddrPortFrom(loop, 1))

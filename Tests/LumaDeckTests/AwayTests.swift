@@ -6,7 +6,7 @@ import XCTest
 @testable import LumaDeck
 
 final class AwayTests: XCTestCase {
-    private let host = "192.168.84.104"
+    private let host = "192.168.1.50"
 
     func testLocalBeforeAwayWithBoundedMisses() {
         var route = LDRoute()
